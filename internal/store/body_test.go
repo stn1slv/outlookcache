@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +159,42 @@ func TestAlternateInlineNote(t *testing.T) {
 	assert.Equal(t, first, string(ref.HTML))
 	assert.Equal(t, BodyNone, ParseBody(bodyHead(sizes, []byte("missing"), []byte(first))).Kind)
 	assert.Equal(t, BodyNone, ParseBody(bodyHead(sizes, []byte("<html>"))).Kind)
+}
+
+func TestShiftedBody(t *testing.T) {
+	t.Parallel()
+	prefix := bytes.Repeat([]byte("A"), bodyShiftSkip)
+	field := []byte("<p>a field before the body</p>")
+	n := uint32(len(doc)) | 0x80000000
+	inline := func(main, off uint32, marker bool) map[int]uint32 {
+		sizes := map[int]uint32{bodyMainAt: main, bodyAltMainAt: n, bodyShiftOffAt: off}
+		if marker {
+			sizes[bodyShiftAt] = bodyShift
+		}
+		return sizes
+	}
+	for _, main := range []uint32{0x4900, 0} {
+		ref := ParseBody(bodyHead(inline(main, uint32(len(field)), true), prefix, field, []byte(doc)))
+		require.Equal(t, BodyInline, ref.Kind)
+		assert.Equal(t, doc, string(ref.HTML))
+	}
+	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, uint32(len(field)), false), prefix, field, []byte(doc))).Kind, "no marker")
+	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, uint32(len(field))-1, true), prefix, field, []byte(doc))).Kind, "wrong offset")
+	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, 0x80000000|uint32(len(field)), true), prefix, field, []byte(doc))).Kind, "offset with flags")
+	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, 0, true), []byte(doc))).Kind, "body right after the class")
+
+	other := bodyHead(inline(0x4900, uint32(len(field)), true), prefix, field, []byte(doc))
+	other[testClassAt+16] = 'X' // the class is no longer exactly IPM.Note
+	assert.Equal(t, BodyUnparsed, ParseBody(other).Kind, "other class")
+	// The shifted start points at a different document of the same size.
+	normal := inline(n, uint32(len(doc)-bodyShiftSkip), true)
+	assert.Equal(t, doc, string(ParseBody(bodyHead(normal, []byte(doc), []byte(strings.ToUpper(doc)))).HTML), "the normal body wins")
+
+	path := append(encodeU16("/Users/x/Library/Files/S0/2/EFMData/17.dat"), 0, 0)
+	for _, main := range []uint32{0x1234, 0} {
+		ext := map[int]uint32{bodyMainAt: main, bodyAltMainAt: 0x8200003e, bodyShiftAt: bodyShift}
+		assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}}, ParseBody(bodyHead(ext, []byte{0x05, 0}, path)))
+	}
+	noPath := map[int]uint32{bodyMainAt: 0, bodyAltMainAt: 0x8200003e, bodyShiftAt: bodyShift}
+	assert.Equal(t, BodyNone, ParseBody(bodyHead(noPath)).Kind, "file flag without a path")
 }
