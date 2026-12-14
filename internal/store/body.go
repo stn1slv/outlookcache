@@ -26,7 +26,11 @@ const (
 	bodyClassFrom  = 1893 // the class is never earlier (whole store)
 	bodyPrefixAt   = -214 // u32 size of a field that can precede the body
 	bodyMainAt     = -210 // u32: flags in the high byte, body size below
-	bodyAltMainAt  = -265 // inline size in heads with 55 extra bytes before the class
+	bodyAltMainAt  = -265 // u32 like bodyMainAt in heads with 55 extra bytes before the class
+	bodyShiftAt    = -253 // u32: 55 in heads with 55 extra bytes before the class
+	bodyShiftOffAt = -269 // u32: offset of the shifted body after the class, less 16
+	bodyShift      = 55
+	bodyShiftSkip  = 16
 	bodySecondAt   = -202 // u32: flags and size of a second HTML field
 	bodyFlagInline = 0x80
 	bodyFlagFile   = 0x82
@@ -73,6 +77,11 @@ func ParseBody(payload []byte) BodyRef {
 					return BodyRef{Kind: BodyInline, HTML: hd[start:end]}
 				}
 			}
+		}
+		if ref, ok := shiftedBody(hd, cls); ok {
+			return ref
+		}
+		if n == 0 {
 			return BodyRef{Kind: BodyNone}
 		}
 	case bodyFlagFile:
@@ -83,6 +92,36 @@ func ParseBody(payload []byte) BodyRef {
 		}
 	}
 	return BodyRef{Kind: BodyUnparsed}
+}
+
+// shiftedBody reads a head with bodyShift extra bytes before the class,
+// marked by the u32 bodyShift at bodyShiftAt. Its main field is at
+// bodyAltMainAt: flag 0x82 gives the EFMData paths, and with flag 0x80 the
+// body starts bodyShiftSkip bytes plus the u32 at bodyShiftOffAt after the
+// class. It is only a fallback when the field at bodyMainAt gives no body,
+// and it does not scan for other candidates.
+func shiftedBody(hd []byte, cls int) (BodyRef, bool) {
+	u32 := func(at int) uint32 { return binary.LittleEndian.Uint32(hd[cls+at:]) }
+	if u32(bodyShiftAt) != bodyShift {
+		return BodyRef{}, false
+	}
+	main := u32(bodyAltMainAt)
+	switch main >> 24 {
+	case bodyFlagFile:
+		ref := externalBody(hd[cls:])
+		return ref, ref.Kind == BodyExternal
+	case bodyFlagInline:
+		off := u32(bodyShiftOffAt)
+		if off>>24 != 0 || !bytes.HasPrefix(hd[cls:], noteClass) {
+			return BodyRef{}, false
+		}
+		start := cls + len(noteClass) + bodyShiftSkip + int(off)
+		end := start + int(main&bodySizeMask)
+		if end <= len(hd) && isHTMLDoc(hd[start:end]) {
+			return BodyRef{Kind: BodyInline, HTML: hd[start:end]}, true
+		}
+	}
+	return BodyRef{}, false
 }
 
 // classAt returns the offset of the first UTF-16 item class ("IPM." or
