@@ -145,3 +145,17 @@ func TestLoadAndBody(t *testing.T) {
 		})
 	}
 }
+
+func TestAlternateInlineNote(t *testing.T) {
+	t.Parallel()
+	const first = "<html><body>Résumé</body></html>\r\n"
+	const second = "<html><body>Second</body></html>"
+	n := uint32(len(first)) | 0x80000000
+	sizes := map[int]uint32{-265: n, -257: n}
+	head := bodyHead(sizes, []byte(first), make([]byte, 346), []byte(second))
+	ref := ParseBody(append(make([]byte, 55), head...))
+	require.Equal(t, BodyInline, ref.Kind)
+	assert.Equal(t, first, string(ref.HTML))
+	assert.Equal(t, BodyNone, ParseBody(bodyHead(sizes, []byte("missing"), []byte(first))).Kind)
+	assert.Equal(t, BodyNone, ParseBody(bodyHead(sizes, []byte("<html>"))).Kind)
+}

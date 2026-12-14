@@ -26,6 +26,7 @@ const (
 	bodyClassFrom  = 1893 // the class is never earlier (whole store)
 	bodyPrefixAt   = -214 // u32 size of a field that can precede the body
 	bodyMainAt     = -210 // u32: flags in the high byte, body size below
+	bodyAltMainAt  = -265 // inline size in heads with 55 extra bytes before the class
 	bodySecondAt   = -202 // u32: flags and size of a second HTML field
 	bodyFlagInline = 0x80
 	bodyFlagFile   = 0x82
@@ -42,6 +43,7 @@ type BodyRef struct {
 
 var (
 	efmPathRe = regexp.MustCompile(`/Files/S0/([0-9]{1,9})/EFMData/([0-9]{1,12}\.dat)$`)
+	noteClass = encodeU16("IPM.Note\x00")
 	htmlEnd   = []byte("</html>")
 )
 
@@ -60,6 +62,17 @@ func ParseBody(payload []byte) BodyRef {
 	switch main >> 24 {
 	case 0:
 		if n == 0 {
+			// Some IPM.Note heads have the length 55 bytes earlier.
+			// The first HTML document immediately follows the class.
+			// Don't scan for a later copy in the same head.
+			alt := binary.LittleEndian.Uint32(hd[cls+bodyAltMainAt:])
+			if alt>>24 == bodyFlagInline && bytes.HasPrefix(hd[cls:], noteClass) {
+				start := cls + len(noteClass)
+				end := start + int(alt&bodySizeMask)
+				if end <= len(hd) && isHTMLDoc(hd[start:end]) {
+					return BodyRef{Kind: BodyInline, HTML: hd[start:end]}
+				}
+			}
 			return BodyRef{Kind: BodyNone}
 		}
 	case bodyFlagFile:
