@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,7 +183,18 @@ func TestShiftedBody(t *testing.T) {
 	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, 0x80000000|uint32(len(field)), true), prefix, field, []byte(doc))).Kind, "offset with flags")
 	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(inline(0x4900, 0, true), []byte(doc))).Kind, "body right after the class")
 
+	other := bodyHead(inline(0x4900, uint32(len(field)), true), prefix, field, []byte(doc))
+	other[testClassAt+16] = 'X' // the class is no longer exactly IPM.Note
+	assert.Equal(t, BodyUnparsed, ParseBody(other).Kind, "other class")
+	// The shifted start points at a different document of the same size.
+	normal := inline(n, uint32(len(doc)-bodyShiftSkip), true)
+	assert.Equal(t, doc, string(ParseBody(bodyHead(normal, []byte(doc), []byte(strings.ToUpper(doc)))).HTML), "the normal body wins")
+
 	path := append(encodeU16("/Users/x/Library/Files/S0/2/EFMData/17.dat"), 0, 0)
-	ext := map[int]uint32{bodyMainAt: 0x1234, bodyAltMainAt: 0x8200003e, bodyShiftAt: bodyShift}
-	assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}}, ParseBody(bodyHead(ext, []byte{0x05, 0}, path)))
+	for _, main := range []uint32{0x1234, 0} {
+		ext := map[int]uint32{bodyMainAt: main, bodyAltMainAt: 0x8200003e, bodyShiftAt: bodyShift}
+		assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}}, ParseBody(bodyHead(ext, []byte{0x05, 0}, path)))
+	}
+	noPath := map[int]uint32{bodyMainAt: 0, bodyAltMainAt: 0x8200003e, bodyShiftAt: bodyShift}
+	assert.Equal(t, BodyNone, ParseBody(bodyHead(noPath)).Kind, "file flag without a path")
 }

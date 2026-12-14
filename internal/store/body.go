@@ -98,8 +98,8 @@ func ParseBody(payload []byte) BodyRef {
 // marked by the u32 bodyShift at bodyShiftAt. Its main field is at
 // bodyAltMainAt: flag 0x82 gives the EFMData paths, and with flag 0x80 the
 // body starts bodyShiftSkip bytes plus the u32 at bodyShiftOffAt after the
-// class. It is only a fallback when the field at bodyMainAt gives no body,
-// and it does not scan for other candidates.
+// class. It runs only when the flag at bodyMainAt is 0, and it does not
+// scan for other candidates.
 func shiftedBody(hd []byte, cls int) (BodyRef, bool) {
 	u32 := func(at int) uint32 { return binary.LittleEndian.Uint32(hd[cls+at:]) }
 	if u32(bodyShiftAt) != bodyShift {
