@@ -18,7 +18,7 @@ brew install --cask stn1slv/tap/outlookcache
 
 Binaries for macOS (Apple silicon and Intel) are on the [releases page](https://github.com/stn1slv/outlookcache/releases). The binaries are not signed. The Homebrew cask removes the macOS quarantine flag after install, so macOS does not block the binary. If macOS blocks a binary you downloaded yourself, run `xattr -d com.apple.quarantine outlookcache`.
 
-With Go 1.27.4 or later:
+With Go 1.27.5 or later:
 
 ```bash
 go install github.com/stn1slv/outlookcache/cmd/outlookcache@latest
