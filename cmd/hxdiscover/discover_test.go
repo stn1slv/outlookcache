@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stn1slv/outlookcache/internal/hxtest"
+	"github.com/stn1slv/outlookcache/internal/service"
 )
 
 func u64(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
@@ -171,6 +172,21 @@ func TestMatchCommandsNeedEnv(t *testing.T) { //nolint:paralleltest // t.Setenv
 	}
 	err := run(context.Background(), []string{"framesin", "-file", f}, &bytes.Buffer{})
 	assert.ErrorContains(t, err, "-block")
+}
+
+func TestFileNeedsNoProfile(t *testing.T) { //nolint:paralleltest // t.Setenv
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{"A", "B"} { // two profiles with a store: no default
+		dir := filepath.Join(home, "Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles", name)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "HxStore.hxd"), nil, 0o600))
+	}
+	f := filepath.Join(t.TempDir(), "x.hxd")
+	require.NoError(t, os.WriteFile(f, hxtest.File(), 0o600))
+	require.NoError(t, run(context.Background(), []string{"stats", "-file", f}, &bytes.Buffer{}))
+	err := run(context.Background(), []string{"efmcheck", "-file", f}, &bytes.Buffer{})
+	require.ErrorIs(t, err, service.ErrManyProfiles, "efmcheck reads files next to the store")
 }
 
 func TestProbeSubject(t *testing.T) {

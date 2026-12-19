@@ -46,7 +46,7 @@ type itemLayout struct {
 	readBit    byte // read bit in that byte
 	// Length table of the string run (u16 = UTF-16 bytes + 2; 0 or 2 =
 	// absent).
-	lenMessageID, lenSubject, lenPreview, lenSenderName, lenSenderAddr, lenTopic int
+	lenMessageID, lenSubject, lenPreview, lenSenderName, lenSenderAddr, lenTopic, lenClass int
 }
 
 // layouts are the known item layouts, tried in order. Store format version
@@ -57,6 +57,7 @@ var layouts = [...]itemLayout{
 		minLen: 1790, stamp: 360, received: 536, sent: 976, folder: 1156, conv: 436, replyTo: 1044,
 		importance: 1456, attach: 1758, attachBit: 0x40, status: 1762, readBit: 0x02,
 		lenMessageID: 1480, lenSubject: 1512, lenPreview: 1556, lenSenderName: 1640, lenSenderAddr: 1648, lenTopic: 1684,
+		lenClass: 1488,
 	},
 	// Outlook for Mac 16.118: the fields above are 40 bytes higher, but the
 	// flag bits moved differently (read: mark-unread probe; attachments:
@@ -65,6 +66,7 @@ var layouts = [...]itemLayout{
 		minLen: 1830, stamp: 400, received: 576, sent: 1016, folder: 1196, conv: 476, replyTo: 1084,
 		importance: 1496, attach: 1799, attachBit: 0x80, status: 1803, readBit: 0x08,
 		lenMessageID: 1520, lenSubject: 1552, lenPreview: 1596, lenSenderName: 1680, lenSenderAddr: 1688, lenTopic: 1724,
+		lenClass: 1528,
 	},
 }
 
@@ -77,25 +79,57 @@ func textAnchor(id, conv uint64) []byte {
 }
 
 // layoutOf returns the index of the layout of an item object: a layout
-// whose conversation field matches the one in the text anchor. When several
-// match (a zero conversation field can match in both), the first one with a
-// non-zero stamp wins, else the first match. It returns -1 when none
-// matches (a conversation form or an unknown layout).
+// whose conversation field matches the one in the text anchor. A zero
+// conversation field can match in several layouts; then the first one whose
+// class length entry matches the item class wins, else the first match. It
+// returns -1 when none matches (a conversation form or an unknown layout).
 func layoutOf(obj []byte, id uint64) int {
-	found := -1
+	var found []int
 	for k := range layouts {
 		l := &layouts[k]
-		if len(obj) < l.minLen || !bytes.Contains(obj, textAnchor(id, binary.LittleEndian.Uint64(obj[l.conv:]))) {
-			continue
-		}
-		if !bytes.Equal(obj[l.stamp:l.stamp+6], make([]byte, 6)) {
-			return k
-		}
-		if found < 0 {
-			found = k
+		if len(obj) >= l.minLen && bytes.Contains(obj, textAnchor(id, binary.LittleEndian.Uint64(obj[l.conv:]))) {
+			found = append(found, k)
 		}
 	}
-	return found
+	switch len(found) {
+	case 0:
+		return -1
+	case 1:
+		return found[0]
+	}
+	for _, k := range found {
+		l := &layouts[k]
+		run, classAt := textRun(obj, id, binary.LittleEndian.Uint64(obj[l.conv:]))
+		if classAt >= 0 && int(binary.LittleEndian.Uint16(obj[l.lenClass:])) == u16Size(run[classAt]) {
+			return k
+		}
+	}
+	return found[0]
+}
+
+// textRun returns the strings after the text anchor of an item and the
+// index of the item class in them: the first string that starts with
+// "IPM." or "REPORT.", or -1. run is nil when the anchor is not found.
+func textRun(obj []byte, id, conv uint64) (run []string, classAt int) {
+	anchor := textAnchor(id, conv)
+	p := bytes.Index(obj, anchor)
+	if p < 0 {
+		return nil, -1
+	}
+	for p += len(anchor); len(run) < 32; {
+		s, next, ok := utf16At(obj, p, 32768)
+		if !ok {
+			break
+		}
+		run = append(run, s)
+		p = next
+	}
+	for k, s := range run {
+		if strings.HasPrefix(s, "IPM.") || strings.HasPrefix(s, "REPORT.") {
+			return run, k
+		}
+	}
+	return run, -1
 }
 
 // idSpace tells object IDs apart from other u64 values. It is filled from
@@ -193,38 +227,16 @@ type ItemText struct {
 // topic after it first, then before it). Without a subject, the topic is
 // used.
 func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
-	for k := range layouts {
-		l := &layouts[k]
-		if len(obj) >= l.minLen && binary.LittleEndian.Uint64(obj[l.conv:]) == conv {
-			return parseItemText(obj, id, conv, l)
-		}
+	k := layoutOf(obj, id)
+	if k < 0 || binary.LittleEndian.Uint64(obj[layouts[k].conv:]) != conv {
+		return ItemText{}, false
 	}
-	return ItemText{}, false
+	return parseItemText(obj, id, conv, &layouts[k])
 }
 
 func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) {
 	var t ItemText
-	anchor := textAnchor(id, conv)
-	p := bytes.Index(obj, anchor)
-	if p < 0 {
-		return t, false
-	}
-	var run []string
-	for p += len(anchor); len(run) < 32; {
-		s, next, ok := utf16At(obj, p, 32768)
-		if !ok {
-			break
-		}
-		run = append(run, s)
-		p = next
-	}
-	classAt := -1
-	for k, s := range run {
-		if strings.HasPrefix(s, "IPM.") || strings.HasPrefix(s, "REPORT.") {
-			classAt = k
-			break
-		}
-	}
+	run, classAt := textRun(obj, id, conv)
 	if classAt < 0 {
 		return t, false
 	}

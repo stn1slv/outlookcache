@@ -92,6 +92,7 @@ func itemPayload(l *itemLayout, sent time.Time, withConv bool) []byte {
 	put(l.lenMessageID, "<m1@example.com>")
 	put(l.lenSubject, "Quarterly numbers")
 	put(l.lenPreview, "short preview")
+	put(l.lenClass, "IPM.Note")
 	run := bytes.Join([][]byte{u64(tItem), {0, 0, 0xc7, 0, 0, 0, 0, 0, 0, 0, 0, 0}, u64(tConv)}, nil)
 	for _, s := range []string{"alice@example.com", "Alice Example", "IPM.Note", "<m1@example.com>", "short preview", "Quarterly numbers", "Quarterly numbers"} {
 		run = bytes.Join([][]byte{run, encodeU16(s), {0, 0}}, nil)
@@ -357,13 +358,32 @@ func TestLoadNewerCopyInUnknownLayout(t *testing.T) {
 	assert.False(t, s.Messages[0].Confirmed, "a newer copy may exist")
 }
 
-func TestLoadNewLayoutWithZeroConversation(t *testing.T) {
-	t.Parallel()
-	obj := itemPayload(v118, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), false)
-	copy(obj[v118.conv:], make([]byte, 8))
+// zeroConvItem returns an item in layout l whose conversation ID is 0 in
+// the field and in the text anchor, so it matches the anchor in both
+// layouts. Its stamp is 0 too.
+func zeroConvItem(l *itemLayout) []byte {
+	obj := itemPayload(l, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), false)
+	copy(obj[l.conv:], make([]byte, 8))
+	copy(obj[l.stamp:], make([]byte, 6))
 	anchor := bytes.Join([][]byte{u64(tItem), {0, 0, 0xc7, 0, 0, 0, 0, 0, 0, 0, 0, 0}}, nil)
-	obj = bytes.Replace(obj, append(bytes.Clone(anchor), u64(tConv)...), append(bytes.Clone(anchor), u64(0)...), 1)
-	s := loadItems(t, [][]byte{obj}, []bool{true})
-	require.Len(t, s.Messages, 1, "the zero conversation field also matches the older layout")
-	assert.Equal(t, "18750010", s.Messages[0].FolderID)
+	return bytes.Replace(obj, append(bytes.Clone(anchor), u64(tConv)...), append(bytes.Clone(anchor), u64(0)...), 1)
+}
+
+func TestLoadZeroConversationInBothLayouts(t *testing.T) {
+	t.Parallel()
+	for name, l := range map[string]*itemLayout{"older": old, "16.118": v118} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obj := zeroConvItem(l)
+			assert.Equal(t, l, &layouts[layoutOf(obj, tItem)], "the class length entry decides")
+			s := loadItems(t, [][]byte{obj}, []bool{true})
+			require.Len(t, s.Messages, 1)
+			assert.Equal(t, "18750010", s.Messages[0].FolderID)
+			assert.Equal(t, "Quarterly numbers", s.Messages[0].Subject)
+
+			text, ok := ParseItemText(obj, tItem, 0)
+			require.True(t, ok)
+			assert.Equal(t, "Quarterly numbers", text.Subject, "ParseItemText uses the same layout")
+		})
+	}
 }
