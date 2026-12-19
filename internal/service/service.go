@@ -24,6 +24,9 @@ import (
 var (
 	// ErrStoreMissing reports that HxStore.hxd does not exist.
 	ErrStoreMissing = errors.New("outlook store not found")
+	// ErrManyProfiles reports that more than one Outlook profile has a
+	// store and none of them is the default profile.
+	ErrManyProfiles = errors.New("several Outlook profiles have a store")
 	// ErrStoreAccess reports that HxStore.hxd exists but cannot be read.
 	ErrStoreAccess = errors.New("outlook store cannot be read")
 	// ErrNotFound reports an unknown account, folder, message or
@@ -36,17 +39,65 @@ var (
 // accessHint explains the usual cause of a permission error on macOS.
 const accessHint = "the terminal app may need Full Disk Access, or access to the Outlook data folder, in System Settings > Privacy & Security"
 
-// storeRel is the store path of the default profile, relative to the home
-// folder (new Outlook for Mac).
-const storeRel = "Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/Main Profile/HxStore.hxd"
+// profilesRel is the folder of the Outlook profiles (new Outlook for Mac),
+// relative to the home folder.
+const profilesRel = "Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles"
 
-// DefaultStorePath returns the HxStore.hxd path of the default profile.
+const (
+	defaultProfile = "Main Profile"
+	storeName      = "HxStore.hxd"
+)
+
+// DefaultStorePath returns the HxStore.hxd path of the default profile:
+// see FindStore.
 func DefaultStorePath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrStoreMissing, err)
 	}
-	return filepath.Join(home, storeRel), nil
+	return FindStore(filepath.Join(home, profilesRel))
+}
+
+// FindStore returns the HxStore.hxd path in the profiles folder dir: the
+// one in "Main Profile" when it is there, else the one of the only profile
+// that has a store. When no profile has one, or dir does not exist, it
+// returns the path in "Main Profile", so that Load reports the missing
+// store. A store that cannot be checked counts as present.
+func FindStore(dir string) (string, error) {
+	main := filepath.Join(dir, defaultProfile, storeName)
+	if hasStore(main) {
+		return main, nil
+	}
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return main, nil
+	case err != nil:
+		return "", storeError(dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() && hasStore(filepath.Join(dir, e.Name(), storeName)) {
+			names = append(names, e.Name())
+		}
+	}
+	switch len(names) {
+	case 0:
+		return main, nil
+	case 1:
+		return filepath.Join(dir, names[0], storeName), nil
+	}
+	return "", fmt.Errorf("%w (%s): choose one with --store or OUTLOOKCACHE_STORE", ErrManyProfiles, strings.Join(names, ", "))
+}
+
+// hasStore reports whether path is a regular file, or a file that cannot
+// be checked (Load then reports why it cannot be read).
+func hasStore(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return st.Mode().IsRegular()
 }
 
 // Options control the content of results.
@@ -118,6 +169,10 @@ func Load(ctx context.Context, path string, logger *slog.Logger) (*Snapshot, err
 		"skipped_records", st.SkippedRecords, "damaged_sections", len(st.Damage), "unindexed_damaged", st.UnindexedDamaged,
 		"undecoded_blocks", st.UndecodedBlocks, "unconfirmed", st.Unconfirmed, "ambiguous", st.Ambiguous,
 		"index_unreadable", st.IndexUnreadable, "index_areas_differ", st.IndexAreasDiffer)
+	if len(s.Messages) == 0 && st.SkippedRecords > 0 {
+		logger.Warn("no message could be decoded; this Outlook version may store messages in a layout that outlookcache does not know yet",
+			"skipped_records", st.SkippedRecords)
+	}
 	if st.IndexUnreadable {
 		logger.Warn("the block index has an unexpected layout; every message is marked unconfirmed")
 	}

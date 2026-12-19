@@ -16,7 +16,7 @@ The container layer follows the public specification by securized, [hxstore-reve
 
 ## Paths
 
-Profile root: `~/Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/<profile>/`. One profile here: `Main Profile`.
+Profile root: `~/Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/<profile>/`. One profile here: `Main Profile`. Another user's Mac has `Main Identity` instead (issue #9). The reader takes `Main Profile` when it has a store, else the only profile that has one, and asks for `--store` when several have one.
 
 | Path | Content | Confidence |
 |---|---|---|
@@ -82,6 +82,27 @@ Offsets are from the start of the object framing and are given for both forms: *
 | Attachments | **Has-attachments flag: bit `0x40` of the byte at item +1758, conversation +1768**; set on both probes with a file attachment, clear on the others; 165 of 3,443 items have it. Each attachment (and each inline image) is an object of type `0x168` owned by the item ID, and the store can hold several versions of it. **File name:** the first UTF-16 string that starts right after a unit from 0x01 to 0x1f (the end of a sort key, often `ff f8 82 12 00` on the probes) and has the shape of a file name (no control characters, no `/` or `\`, an extension). The object also holds the cache path `.../Attachments/0/<name>[n].<ext>`; the earlier rule sometimes took the end of that path or of another string (561 of 675 names in snapshot h3). A name without an extension is not found: 2 flagged items in h3 have only such strings (probably attached e-mails), 1 has only the path. **Size:** u32 at +670 of the object. Probes: `oc-probe-2.txt` = 30 bytes and `oc-probe-att.txt` = 20 bytes, both the real file sizes. Population (h3, new rule): 162 of the 165 flagged items have a named `0x168` object; 482 unflagged items have named objects too (inline images); every size read is between 1 byte and 200 MB. Of several versions, the reader takes those in the block of the chosen item copy, else in a direct slot, else in the last block, and lists each name and size once. No item showed two different names, so the layout of several attachments per message is UNVERIFIED. Content type not found. Use the flag to say whether a message has attachments. | verified (flag, name, size on 2 probes; population plausibility), unknown (content type, inline marker) |
 | Link to `EFMData` file | The item's own block (block key = item ID) holds the absolute path of its body files as UTF-16 text, `.../Files/S0/<n>/EFMData/<number>.dat`, outside the object framings. Each large probe had two files (numbers in a row); both hold the same HTML (see Body coverage). The account B root `0x02e0` object lists the EFMData paths of that account. The reader keeps only the folder number and file name and resolves them under `Files/S0/<n>/EFMData`. | verified on probes |
 
+### Layout of Outlook 16.118
+
+Outlook for Mac 16.118 (build 16.118.26121439) writes item objects in a second layout. The store format version is still `'i'`, so the reader picks the layout for each object: the first layout whose conversation field holds the same value as the conversation ID in the text anchor. An item that matches no layout is counted in `skipped_records`.
+
+Item-form offsets measured on one whole store (3,522 item copies, 3,503 items). The read flag and the stamp were checked with a mark-unread probe, the has-attachments flag with the probe mails:
+
+| Field | Older builds (16.115.1) | 16.118 | Evidence on 16.118 |
+|---|---|---|---|
+| Stamp | +360 | +400 | +360 is zero in every copy; +400 grew when the probe was marked unread |
+| Conversation ID | +436 | +476 | equals the anchor in every copy |
+| Received, sent | +536, +976 | +576, +1016 | plausible ticks in every copy |
+| Reply link | +1044 | +1084 | not checked (rare field) |
+| Folder | +1156 | +1196 | a known object ID in every copy; the same ID again at +1216 |
+| Importance | +1456 | +1496 | 3,457 copies have 1 (normal) |
+| Length table | +1480 to +1684 | the same entries 40 bytes higher | subject found in 3,501 of 3,503 messages |
+| Has attachments | bit `0x40` at +1758 | bit `0x80` at +1799 | set on the 5 probe mails with an attachment, clear on the 7 without; 181 of the 184 flagged messages have a named attachment (likely) |
+| Read | bit `0x02` at +1762 | bit `0x08` at +1803 | cleared when `oc-probe-7` was marked unread (`0a` to `02`); set on 3,502 of 3,503 messages |
+| In Inbox | bit `0x80` at +1762 | bit `0x02` at +1804 | set on exactly the 2,541 Inbox messages of both accounts; not read by the reader |
+
+The conversation form keeps its account root at +32, and the attachment size in `0x168` objects stays at +670. Marking the probe unread also changed +1797 (`02` to `03`) and +1813 (`01` to `81`); their meaning is unknown.
+
 ## Snapshot method
 
 | Method | Result | Confidence |
@@ -125,3 +146,4 @@ The live file changed between snapshots taken seconds apart, even with no user a
 8. The Junk Email unread difference: does the UI read a stored per-folder count?
 9. Meaning of status bits `0x80` and `0x10`, and of the new `0x04` object after a move.
 10. In shifted body records: the meaning of `0x00004900` at class -210, of the 16 bytes after the class, and whether the shift is always 55.
+11. Outlook 16.118 layout: the meaning of the second folder ID at +1216 and of the bytes +1797 and +1813, which changed when a probe was marked unread.

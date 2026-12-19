@@ -200,18 +200,20 @@ func Load(data []byte, file string) (*Store, error) {
 				m[f.ID] = append(m[f.ID], objVersion{b.Offset, f.Offset, direct})
 				return
 			}
-			if f.Type != typeMessage || len(f.Data) < itemMinLen {
+			if f.Type != typeMessage || len(f.Data) < layouts[0].minLen { // the shortest layout
 				return
 			}
-			var sb [8]byte
-			copy(sb[:6], f.Data[itemStampAt:])
-			raws = append(raws, rawItem{
-				itemCopy: itemCopy{
-					id: f.ID, conv: binary.LittleEndian.Uint64(f.Data[itemConvAt:]), folder: binary.LittleEndian.Uint64(f.Data[itemFolderAt:]),
-					stamp: binary.LittleEndian.Uint64(sb[:]), status: f.Data[itemStatusAt], block: b.Offset, frame: f.Offset, direct: direct,
-				},
-				account: binary.LittleEndian.Uint64(f.Data[convAccountAt:]),
-			})
+			r := rawItem{account: binary.LittleEndian.Uint64(f.Data[convAccountAt:]), itemCopy: itemCopy{id: f.ID, layout: -1}}
+			if k := layoutOf(f.Data, f.ID); k >= 0 {
+				l := &layouts[k]
+				var sb [8]byte
+				copy(sb[:6], f.Data[l.stamp:])
+				r.itemCopy = itemCopy{
+					id: f.ID, layout: k, conv: binary.LittleEndian.Uint64(f.Data[l.conv:]), folder: binary.LittleEndian.Uint64(f.Data[l.folder:]),
+					stamp: binary.LittleEndian.Uint64(sb[:]), status: f.Data[l.status], block: b.Offset, frame: f.Offset, direct: direct,
+				}
+			}
+			raws = append(raws, r)
 		})
 		return nil
 	})
@@ -236,10 +238,14 @@ func Load(data []byte, file string) (*Store, error) {
 	// Choose the current copy of every item.
 	copies := map[uint64][]itemCopy{}
 	noFolder := map[uint64]bool{}
+	unknown := map[uint64]bool{} // items with a copy in no known layout
 	for _, r := range raws {
 		switch {
 		case ids.has(r.account):
 			continue // conversation form
+		case r.layout < 0:
+			noFolder[r.id], unknown[r.id] = true, true
+			continue
 		case !ids.has(r.folder):
 			noFolder[r.id] = true
 			continue
@@ -267,7 +273,9 @@ func Load(data []byte, file string) (*Store, error) {
 	}
 	for id, cs := range copies {
 		c, conf, amb := pickCurrent(cs)
-		picks[id] = chosen{c, conf, amb}
+		// A copy in no known layout may be newer than the chosen one, so the
+		// choice is not confirmed.
+		picks[id] = chosen{c, conf && !unknown[id], amb}
 		want(c.block, c.frame)
 		// The body record is in the item's own block: the chosen copy's
 		// block when its key is the item ID, else the item's block that the
@@ -328,7 +336,8 @@ func Load(data []byte, file string) (*Store, error) {
 			s.Stats.SkippedRecords++
 			continue
 		}
-		text, ok := ParseItemText(o, id, p.conv) // the anchor holds the raw value
+		l := &layouts[p.layout]
+		text, ok := parseItemText(o, id, p.conv, l) // the anchor holds the raw value
 		if !ok {
 			s.Stats.SkippedRecords++
 			continue
@@ -340,21 +349,21 @@ func Load(data []byte, file string) (*Store, error) {
 		m := Message{
 			ID: hexID(id), ConversationID: hexID(conv), FolderID: hexID(p.folder), AccountID: hexID(folderAccount[p.folder]),
 			Subject: text.Subject, Preview: text.Preview, MessageID: text.MessageID, ItemClass: text.Class,
-			Read: p.status&0x02 != 0, HasAttachments: o[itemAttachAt]&0x40 != 0,
+			Read: p.status&l.readBit != 0, HasAttachments: o[l.attach]&l.attachBit != 0,
 			Confirmed: p.confirmed, Ambiguous: p.ambiguous, BodyKind: bodyKind[id],
 		}
 		if m.BodyKind == "" {
 			m.BodyKind = BodyUnparsed // no block keyed by the item ID
 		}
 		s.listed[id] = true
-		if v := binary.LittleEndian.Uint64(o[itemReplyToAt:]); ids.has(v) && v != id {
+		if v := binary.LittleEndian.Uint64(o[l.replyTo:]); ids.has(v) && v != id {
 			m.ReplyToID = hexID(v)
 		}
 		if text.SenderAddr != "" || text.SenderName != "" {
 			m.From = &Recipient{Name: text.SenderName, Address: text.SenderAddr}
 		}
-		m.Sent, m.Received = ticks(o, itemSentAt), ticks(o, itemReceivedAt)
-		switch o[itemImportanceAt] {
+		m.Sent, m.Received = ticks(o, l.sent), ticks(o, l.received)
+		switch o[l.importance] {
 		case 0:
 			m.Importance = "low"
 		case 1:

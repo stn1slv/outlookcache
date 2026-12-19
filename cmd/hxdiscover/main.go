@@ -59,13 +59,9 @@ import (
 	"unicode/utf16"
 
 	"github.com/stn1slv/outlookcache/internal/hxstore"
+	"github.com/stn1slv/outlookcache/internal/service"
 	"github.com/stn1slv/outlookcache/internal/snapshot"
 )
-
-func defaultStore() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/Main Profile/HxStore.hxd")
-}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -82,7 +78,7 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 		return errors.New("usage: hxdiscover <command> [flags], see the package comment")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	store := fs.String("store", defaultStore(), "path of the live HxStore.hxd (copied before reading)")
+	store := fs.String("store", "", "path of the live HxStore.hxd (copied before reading; default: the store of the Outlook profile)")
 	file := fs.String("file", "", "read this existing private copy instead of copying -store")
 	out := fs.String("out", "", "snap: where to write the copy")
 	marker := fs.String("marker", "", "synthetic marker text, must start with \"oc-probe\"")
@@ -99,6 +95,13 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 	probeSpec := fs.String("probes", "", "records: rel:len,rel:len byte ranges relative to the marker")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if *store == "" {
+		p, err := service.DefaultStorePath()
+		if err != nil {
+			return err
+		}
+		*store = p
 	}
 	if *before < 0 || *after < 0 || *maxHits < 0 {
 		return errors.New("-before, -after and -max must not be negative")

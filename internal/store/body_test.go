@@ -109,7 +109,7 @@ func loadWithBody(t *testing.T, foreign, own bool) *Store {
 	blocks := [][]byte{
 		hxtest.Block(8, tRoot, rootPayload()),
 		hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
-		hxtest.Block(8, itemKey, append(bytes.Clone(rec), itemPayload(sent, true)...)),
+		hxtest.Block(8, itemKey, append(bytes.Clone(rec), itemPayload(old, sent, true)...)),
 	}
 	if own {
 		blocks = append(blocks, hxtest.Block(8, tItem, append(bytes.Clone(rec), framing(tItem, 0x154, 40, nil)...)))

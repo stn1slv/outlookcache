@@ -11,10 +11,12 @@ import (
 	"github.com/stn1slv/outlookcache/internal/hxstore"
 )
 
-// textItem builds an item object with a length table and a string run.
-// sizes maps a length-table offset to the string whose size it holds.
+// textItem builds an item object in the first layout with a length table
+// and a string run. sizes maps a length-table offset to the string whose
+// size it holds.
 func textItem(sizes map[int]string, before, after []string) []byte {
-	head := make([]byte, itemMinLen)
+	head := make([]byte, old.minLen)
+	copy(head[old.conv:], u64(tConv))
 	for off, s := range sizes {
 		binary.LittleEndian.PutUint16(head[off:], uint16(u16Size(s)))
 	}
@@ -28,8 +30,8 @@ func textItem(sizes map[int]string, before, after []string) []byte {
 func TestParseItemTextSecondLayout(t *testing.T) {
 	t.Parallel()
 	obj := textItem(map[int]string{
-		lenSenderAddr: "alice@example.com", lenSenderName: "Alice Example", lenMessageID: "<m1@example.com>",
-		lenSubject: "Quarterly numbers", lenTopic: "RE: Quarterly numbers", lenPreview: "short preview",
+		old.lenSenderAddr: "alice@example.com", old.lenSenderName: "Alice Example", old.lenMessageID: "<m1@example.com>",
+		old.lenSubject: "Quarterly numbers", old.lenTopic: "RE: Quarterly numbers", old.lenPreview: "short preview",
 	},
 		[]string{"Quarterly numbers", "alice@example.com", "Bob Other", "Alice Example"},
 		[]string{"<m1@example.com>", "<parent@example.com>", "short preview", "RE: Quarterly numbers"})
@@ -44,7 +46,7 @@ func TestParseItemTextSecondLayout(t *testing.T) {
 func TestParseItemTextEqualSizes(t *testing.T) {
 	t.Parallel()
 	// Subject and preview have the same size; the preview comes first.
-	obj := textItem(map[int]string{lenSubject: "subject abc", lenPreview: "preview xyz"},
+	obj := textItem(map[int]string{old.lenSubject: "subject abc", old.lenPreview: "preview xyz"},
 		nil, []string{"preview xyz", "subject abc"})
 	got, ok := ParseItemText(obj, tItem, tConv)
 	require.True(t, ok)
@@ -52,7 +54,7 @@ func TestParseItemTextEqualSizes(t *testing.T) {
 	assert.Equal(t, "subject abc", got.Subject)
 
 	// No subject entry: the topic is used.
-	obj = textItem(map[int]string{lenTopic: "only a topic"}, nil, []string{"only a topic"})
+	obj = textItem(map[int]string{old.lenTopic: "only a topic"}, nil, []string{"only a topic"})
 	got, ok = ParseItemText(obj, tItem, tConv)
 	require.True(t, ok)
 	assert.Equal(t, "only a topic", got.Subject)
@@ -118,7 +120,7 @@ func TestReadFolderRecords(t *testing.T) {
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{0x40, 0, 0x2e, 0})
 	f.Add(folderRecord(tRoot, tInbox, tRoot, "Budget"))
-	f.Add(textItem(map[int]string{lenSubject: "s"}, nil, []string{"s"}))
+	f.Add(textItem(map[int]string{old.lenSubject: "s"}, nil, []string{"s"}))
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		ParseRecipients(b)
 		ParseAttachment(b)

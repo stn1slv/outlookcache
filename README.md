@@ -76,7 +76,7 @@ Environment variables:
 | `OUTLOOKCACHE_MAX_CONTENT` | Default for `--max-content`. |
 | `OUTLOOKCACHE_CACHE_TTL` | Whole number of seconds the MCP server reuses a decoded store (default `180`). |
 
-The default store is `~/Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/Main Profile/HxStore.hxd`.
+The default store is `HxStore.hxd` in `~/Library/Group Containers/UBF8T346G9.Office/Outlook/Outlook 15 Profiles/Main Profile/`. When that profile has no store, outlookcache uses the only other profile folder that has one. If several profiles have a store, set `--store` or `OUTLOOKCACHE_STORE`.
 
 ## MCP server
 
