@@ -84,7 +84,7 @@ Offsets are from the start of the object framing and are given for both forms: *
 
 ### Layout of Outlook 16.118
 
-Outlook for Mac 16.118 (build 16.118.26121439) writes item objects in a second layout. The store format version is still `'i'`, so the reader picks the layout for each object: the first layout whose conversation field holds the same value as the conversation ID in the text anchor. An item that matches no layout is counted in `skipped_records`.
+Outlook for Mac 16.118 (build 16.118.26121439) writes item objects in a second layout. The store format version is still `'i'`, so the reader picks the layout for each object: the layout whose conversation field holds the same value as the conversation ID in the text anchor. A zero conversation ID matches in both layouts (none seen so far); then the layout whose class length entry (+1488 or +1528) matches the item class wins. On the 16.118 store, +1528 matches the class in all 3,599 item copies and +1488 in none. The stamp cannot decide: it is zero in 1,787 of them. An item that matches no layout is counted in `skipped_records`.
 
 Item-form offsets measured on one whole store (3,522 item copies, 3,503 items). The read flag and the stamp were checked with a mark-unread probe, the has-attachments flag with the probe mails:
 
@@ -96,7 +96,7 @@ Item-form offsets measured on one whole store (3,522 item copies, 3,503 items). 
 | Reply link | +1044 | +1084 | not checked (rare field) |
 | Folder | +1156 | +1196 | a known object ID in every copy; the same ID again at +1216 |
 | Importance | +1456 | +1496 | 3,457 copies have 1 (normal) |
-| Length table | +1480 to +1684 | the same entries 40 bytes higher | subject found in 3,501 of 3,503 messages |
+| Length table | +1480 to +1684 | the same entries 40 bytes higher | subject found in 3,501 of 3,503 messages; class entry +1528 matches in every copy |
 | Has attachments | bit `0x40` at +1758 | bit `0x80` at +1799 | set on the 5 probe mails with an attachment, clear on the 7 without; 181 of the 184 flagged messages have a named attachment (likely) |
 | Read | bit `0x02` at +1762 | bit `0x08` at +1803 | cleared when `oc-probe-7` was marked unread (`0a` to `02`); set on 3,502 of 3,503 messages |
 | In Inbox | bit `0x80` at +1762 | bit `0x02` at +1804 | set on exactly the 2,541 Inbox messages of both accounts; not read by the reader |

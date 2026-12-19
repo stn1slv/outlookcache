@@ -73,6 +73,10 @@ func main() {
 	}
 }
 
+// needsProfile lists the commands that use the profile folder even with
+// -file.
+var needsProfile = map[string]bool{"snap": true, "quotecheck": true, "efmcheck": true, "storecheck": true}
+
 func run(ctx context.Context, args []string, w io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: hxdiscover <command> [flags], see the package comment")
@@ -97,8 +101,10 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 		return err
 	}
 	if *store == "" {
+		// Only snap, a run without -file and the commands that read files
+		// next to the store need the profile.
 		p, err := service.DefaultStorePath()
-		if err != nil {
+		if err != nil && (*file == "" || needsProfile[args[0]]) {
 			return err
 		}
 		*store = p
