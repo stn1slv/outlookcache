@@ -262,3 +262,52 @@ func TestCanceledQueries(t *testing.T) {
 	_, err = s.Search(ctx, "x", true, Filter{}, options)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestFindStore(t *testing.T) {
+	t.Parallel()
+	profiles := func(t *testing.T, withStore ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "Empty Profile"), 0o700))
+		for _, name := range withStore {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name, "HxStore.hxd"), nil, 0o600))
+		}
+		return dir
+	}
+
+	dir := profiles(t, "Main Profile", "Other")
+	p, err := FindStore(dir)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "Main Profile", "HxStore.hxd"), p, "the default profile wins")
+
+	dir = profiles(t, "Main Identity")
+	p, err = FindStore(dir)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "Main Identity", "HxStore.hxd"), p, "the only profile with a store")
+
+	dir = profiles(t)
+	p, err = FindStore(dir)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "Main Profile", "HxStore.hxd"), p, "no store: Load reports the default path")
+
+	p, err = FindStore(filepath.Join(dir, "missing"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "missing", "Main Profile", "HxStore.hxd"), p)
+
+	_, err = FindStore(profiles(t, "A", "B"))
+	require.ErrorIs(t, err, ErrManyProfiles)
+	require.ErrorContains(t, err, "(A, B)")
+
+	dir = profiles(t, "Main Identity")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Main Profile", "HxStore.hxd"), 0o700))
+	p, err = FindStore(dir)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "Main Identity", "HxStore.hxd"), p, "a folder is not a store")
+
+	dir = profiles(t, "Main Identity")
+	require.NoError(t, os.Chmod(dir, 0o111))       //nolint:gosec // searchable, not listable
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // let TempDir clean up
+	_, err = FindStore(dir)
+	require.ErrorIs(t, err, ErrStoreAccess)
+}

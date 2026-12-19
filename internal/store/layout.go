@@ -22,32 +22,81 @@ const (
 	typeAttachment = 0x168 // one attachment or inline image of an item
 )
 
-// Item-form offsets in a 0xc7 object (the conversation form is 10 bytes
-// higher and has the account root at +32).
+// Offsets outside the item layouts.
 const (
-	itemMinLen       = 1790
-	convAccountAt    = 32
-	itemStampAt      = 360 // 6 bytes
-	itemReceivedAt   = 536 // .NET ticks
-	itemSentAt       = 976 // .NET ticks
-	itemFolderAt     = 1156
-	itemConvAt       = 436
-	itemReplyToAt    = 1044 // item ID of the answered message (replies)
-	itemImportanceAt = 1456
-	itemAttachAt     = 1758 // bit 0x40 = has attachments
-	itemStatusAt     = 1762 // bit 0x02 = read
-	attachSizeAt     = 670  // u32 in a 0x168 object
+	convAccountAt = 32  // account root of the conversation form of 0xc7
+	attachSizeAt  = 670 // u32 in a 0x168 object (same in both layouts)
 )
 
-// Length table of the string run (u16 = UTF-16 bytes + 2; 0 or 2 = absent).
-const (
-	lenMessageID  = 1480
-	lenSubject    = 1512
-	lenPreview    = 1556
-	lenSenderName = 1640
-	lenSenderAddr = 1648
-	lenTopic      = 1684
-)
+// itemLayout holds the item-form offsets of a 0xc7 object (the
+// conversation form has the same fields 10 bytes higher and the account
+// root at +32).
+type itemLayout struct {
+	minLen     int
+	stamp      int // 6 bytes
+	received   int // .NET ticks
+	sent       int // .NET ticks
+	folder     int
+	conv       int
+	replyTo    int // item ID of the answered message (replies)
+	importance int
+	attach     int  // byte that holds the has-attachments bit
+	attachBit  byte // has-attachments bit in that byte
+	status     int  // byte that holds the read bit
+	readBit    byte // read bit in that byte
+	// Length table of the string run (u16 = UTF-16 bytes + 2; 0 or 2 =
+	// absent).
+	lenMessageID, lenSubject, lenPreview, lenSenderName, lenSenderAddr, lenTopic int
+}
+
+// layouts are the known item layouts, tried in order. Store format version
+// 'i' is used by both, so the layout is found per object (see layoutOf).
+var layouts = [...]itemLayout{
+	// Older builds (measured with probes on 16.115.1, docs/STORAGE.md).
+	{
+		minLen: 1790, stamp: 360, received: 536, sent: 976, folder: 1156, conv: 436, replyTo: 1044,
+		importance: 1456, attach: 1758, attachBit: 0x40, status: 1762, readBit: 0x02,
+		lenMessageID: 1480, lenSubject: 1512, lenPreview: 1556, lenSenderName: 1640, lenSenderAddr: 1648, lenTopic: 1684,
+	},
+	// Outlook for Mac 16.118: the fields above are 40 bytes higher, but the
+	// flag bits moved differently (read: mark-unread probe; attachments:
+	// probes and the whole store).
+	{
+		minLen: 1830, stamp: 400, received: 576, sent: 1016, folder: 1196, conv: 476, replyTo: 1084,
+		importance: 1496, attach: 1799, attachBit: 0x80, status: 1803, readBit: 0x08,
+		lenMessageID: 1520, lenSubject: 1552, lenPreview: 1596, lenSenderName: 1680, lenSenderAddr: 1688, lenTopic: 1724,
+	},
+}
+
+// textAnchor is the start of the string run of an item: [item ID]
+// [00 00 c7 00 + 8 zero bytes][conversation ID, raw u64].
+func textAnchor(id, conv uint64) []byte {
+	a := binary.LittleEndian.AppendUint64(nil, id)
+	a = append(a, 0, 0, typeMessage, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	return binary.LittleEndian.AppendUint64(a, conv)
+}
+
+// layoutOf returns the index of the layout of an item object: a layout
+// whose conversation field matches the one in the text anchor. When several
+// match (a zero conversation field can match in both), the first one with a
+// non-zero stamp wins, else the first match. It returns -1 when none
+// matches (a conversation form or an unknown layout).
+func layoutOf(obj []byte, id uint64) int {
+	found := -1
+	for k := range layouts {
+		l := &layouts[k]
+		if len(obj) < l.minLen || !bytes.Contains(obj, textAnchor(id, binary.LittleEndian.Uint64(obj[l.conv:]))) {
+			continue
+		}
+		if !bytes.Equal(obj[l.stamp:l.stamp+6], make([]byte, 6)) {
+			return k
+		}
+		if found < 0 {
+			found = k
+		}
+	}
+	return found
+}
 
 // idSpace tells object IDs apart from other u64 values. It is filled from
 // the IDs of all framings of the store (see Load), so no fixed range is
@@ -61,6 +110,7 @@ func (s idSpace) has(v uint64) bool { return v != 0 && (s == nil || s[v]) }
 // itemCopy is the compact metadata of one copy of an item.
 type itemCopy struct {
 	id, conv, folder uint64
+	layout           int // index in layouts
 	stamp            uint64
 	status           byte
 	block            int64
@@ -135,20 +185,26 @@ type ItemText struct {
 
 // ParseItemText reads the string run of an item object (item form) that
 // follows the anchor [item ID][00 00 c7 00 + 8 zero bytes][conversation
-// ID], where conv is the raw u64 at +436. It uses the length table: the
+// ID], where conv is the raw u64 in the conversation field of one of the
+// known layouts. It uses the length table of that layout: the
 // class is the first string that starts with "IPM." or "REPORT."; every
 // other field is the nearest unused string whose size matches its entry
 // (sender before the class; Message-ID and preview after it; subject and
 // topic after it first, then before it). Without a subject, the topic is
 // used.
 func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
-	var t ItemText
-	if len(obj) < itemMinLen {
-		return t, false
+	for k := range layouts {
+		l := &layouts[k]
+		if len(obj) >= l.minLen && binary.LittleEndian.Uint64(obj[l.conv:]) == conv {
+			return parseItemText(obj, id, conv, l)
+		}
 	}
-	anchor := binary.LittleEndian.AppendUint64(nil, id)
-	anchor = append(anchor, 0, 0, typeMessage, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-	anchor = binary.LittleEndian.AppendUint64(anchor, conv)
+	return ItemText{}, false
+}
+
+func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) {
+	var t ItemText
+	anchor := textAnchor(id, conv)
 	p := bytes.Index(obj, anchor)
 	if p < 0 {
 		return t, false
@@ -197,17 +253,17 @@ func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
 		}
 		return find(classAt-1, -1, length, nil)
 	}
-	t.SenderAddr = find(classAt-1, -1, u16(lenSenderAddr), func(s string) bool { return strings.Contains(s, "@") })
-	t.SenderName = find(classAt-1, -1, u16(lenSenderName), nil)
-	t.MessageID = find(classAt+1, len(run), u16(lenMessageID), func(s string) bool {
+	t.SenderAddr = find(classAt-1, -1, u16(l.lenSenderAddr), func(s string) bool { return strings.Contains(s, "@") })
+	t.SenderName = find(classAt-1, -1, u16(l.lenSenderName), nil)
+	t.MessageID = find(classAt+1, len(run), u16(l.lenMessageID), func(s string) bool {
 		return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
 	})
 	// The preview comes before the subject after the class (positions +1
 	// to +4 against +3 and later on the whole store), so it is taken first;
 	// when both have the same size the earlier string is the preview.
-	t.Preview = find(classAt+1, len(run), u16(lenPreview), nil)
-	t.Subject = either(u16(lenSubject))
-	if topic := either(u16(lenTopic)); t.Subject == "" {
+	t.Preview = find(classAt+1, len(run), u16(l.lenPreview), nil)
+	t.Subject = either(u16(l.lenSubject))
+	if topic := either(u16(l.lenTopic)); t.Subject == "" {
 		t.Subject = topic
 	}
 	return t, true

@@ -70,25 +70,28 @@ func ticksOf(t time.Time) []byte {
 	return u64(uint64(t.UnixNano()/100) + ticksUnixEpoch)
 }
 
-// itemPayload builds an item with To and attachment objects; withConv adds
-// a framing for its conversation ID.
-func itemPayload(sent time.Time, withConv bool) []byte {
-	obj := make([]byte, 1800)
-	copy(obj[itemStampAt:], []byte{9, 0, 0, 0, 0, 0})
-	copy(obj[itemConvAt:], u64(tConv))
-	copy(obj[itemReceivedAt:], ticksOf(sent.Add(time.Minute)))
-	copy(obj[itemSentAt:], ticksOf(sent))
-	copy(obj[itemReplyToAt:], u64(tParent))
-	copy(obj[itemFolderAt:], u64(tInbox))
-	obj[itemImportanceAt] = 2
-	obj[itemAttachAt] = 0x40
-	obj[itemStatusAt] = 0x80 // unread
+// The item layouts: older builds and Outlook 16.118.
+var old, v118 = &layouts[0], &layouts[1]
+
+// itemPayload builds an item in layout l with To and attachment objects;
+// withConv adds a framing for its conversation ID.
+func itemPayload(l *itemLayout, sent time.Time, withConv bool) []byte {
+	obj := make([]byte, l.minLen+10)
+	copy(obj[l.stamp:], []byte{9, 0, 0, 0, 0, 0})
+	copy(obj[l.conv:], u64(tConv))
+	copy(obj[l.received:], ticksOf(sent.Add(time.Minute)))
+	copy(obj[l.sent:], ticksOf(sent))
+	copy(obj[l.replyTo:], u64(tParent))
+	copy(obj[l.folder:], u64(tInbox))
+	obj[l.importance] = 2
+	obj[l.attach] = l.attachBit
+	obj[l.status] = 0x80 // unread
 	put := func(off int, s string) { binary.LittleEndian.PutUint16(obj[off:], uint16(u16Size(s))) }
-	put(lenSenderAddr, "alice@example.com")
-	put(lenSenderName, "Alice Example")
-	put(lenMessageID, "<m1@example.com>")
-	put(lenSubject, "Quarterly numbers")
-	put(lenPreview, "short preview")
+	put(l.lenSenderAddr, "alice@example.com")
+	put(l.lenSenderName, "Alice Example")
+	put(l.lenMessageID, "<m1@example.com>")
+	put(l.lenSubject, "Quarterly numbers")
+	put(l.lenPreview, "short preview")
 	run := bytes.Join([][]byte{u64(tItem), {0, 0, 0xc7, 0, 0, 0, 0, 0, 0, 0, 0, 0}, u64(tConv)}, nil)
 	for _, s := range []string{"alice@example.com", "Alice Example", "IPM.Note", "<m1@example.com>", "short preview", "Quarterly numbers", "Quarterly numbers"} {
 		run = bytes.Join([][]byte{run, encodeU16(s), {0, 0}}, nil)
@@ -114,53 +117,58 @@ func itemPayload(sent time.Time, withConv bool) []byte {
 
 func TestLoadSyntheticStore(t *testing.T) {
 	t.Parallel()
-	sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	data := hxtest.FileWithIndex([][]byte{
-		hxtest.Block(8, tRoot, rootPayload()),
-		hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
-		hxtest.Block(8, tSent, framing(tSent, 0x1e3, 40, nil)),
-		hxtest.Block(8, tItem, itemPayload(sent, true)),
-	}, []bool{true, true, true, false})
-	s, err := Load(data, "t.hxd")
-	require.NoError(t, err)
+	for name, l := range map[string]*itemLayout{"older": old, "16.118": v118} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+			data := hxtest.FileWithIndex([][]byte{
+				hxtest.Block(8, tRoot, rootPayload()),
+				hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+				hxtest.Block(8, tSent, framing(tSent, 0x1e3, 40, nil)),
+				hxtest.Block(8, tItem, itemPayload(l, sent, true)),
+			}, []bool{true, true, true, false})
+			s, err := Load(data, "t.hxd")
+			require.NoError(t, err)
 
-	require.Len(t, s.Accounts, 1)
-	a := s.Accounts[0]
-	assert.Equal(t, "18750001", a.ID)
-	assert.Equal(t, "7", a.Dir)
-	assert.Equal(t, map[string]string{"inbox": "18750010", "sent": "18750020"}, a.Roles)
+			require.Len(t, s.Accounts, 1)
+			a := s.Accounts[0]
+			assert.Equal(t, "18750001", a.ID)
+			assert.Equal(t, "7", a.Dir)
+			assert.Equal(t, map[string]string{"inbox": "18750010", "sent": "18750020"}, a.Roles)
 
-	byID := map[string]Folder{}
-	for _, f := range s.Folders {
-		byID[f.ID] = f
+			byID := map[string]Folder{}
+			for _, f := range s.Folders {
+				byID[f.ID] = f
+			}
+			assert.Equal(t, Folder{ID: "18750010", AccountID: "18750001", Name: "Inbox", Role: "inbox"}, byID["18750010"])
+			assert.Equal(t, "sent", byID["18750020"].Role)
+
+			require.Len(t, s.Messages, 1)
+			m := s.Messages[0]
+			assert.Equal(t, "18800001", m.ID)
+			assert.Equal(t, "18800002", m.ConversationID)
+			assert.Equal(t, "18800000", m.ReplyToID)
+			assert.Equal(t, "18750010", m.FolderID)
+			assert.Equal(t, "18750001", m.AccountID)
+			assert.Equal(t, "Quarterly numbers", m.Subject)
+			assert.Equal(t, &Recipient{Name: "Alice Example", Address: "alice@example.com"}, m.From)
+			assert.Equal(t, []Recipient{{Name: "Bob Other", Address: "bob@example.com"}}, m.To)
+			assert.Equal(t, []Recipient{{Address: "carol@example.com"}}, m.Cc, "binary after the address is not a name")
+			assert.Equal(t, "short preview", m.Preview)
+			assert.Equal(t, "<m1@example.com>", m.MessageID)
+			assert.Equal(t, "IPM.Note", m.ItemClass)
+			require.NotNil(t, m.Sent)
+			assert.True(t, m.Sent.Equal(sent))
+			assert.True(t, m.Received.Equal(sent.Add(time.Minute)))
+			assert.False(t, m.Read)
+			assert.Equal(t, "high", m.Importance)
+			assert.True(t, m.HasAttachments)
+			assert.Equal(t, []Attachment{{Name: "report.pdf", Size: 1234}}, m.Attachments)
+			assert.False(t, m.Confirmed, "the item block has no direct slot")
+			assert.Equal(t, 1, s.Stats.Unconfirmed)
+			assert.Empty(t, s.Stats.Damage)
+		})
 	}
-	assert.Equal(t, Folder{ID: "18750010", AccountID: "18750001", Name: "Inbox", Role: "inbox"}, byID["18750010"])
-	assert.Equal(t, "sent", byID["18750020"].Role)
-
-	require.Len(t, s.Messages, 1)
-	m := s.Messages[0]
-	assert.Equal(t, "18800001", m.ID)
-	assert.Equal(t, "18800002", m.ConversationID)
-	assert.Equal(t, "18800000", m.ReplyToID)
-	assert.Equal(t, "18750010", m.FolderID)
-	assert.Equal(t, "18750001", m.AccountID)
-	assert.Equal(t, "Quarterly numbers", m.Subject)
-	assert.Equal(t, &Recipient{Name: "Alice Example", Address: "alice@example.com"}, m.From)
-	assert.Equal(t, []Recipient{{Name: "Bob Other", Address: "bob@example.com"}}, m.To)
-	assert.Equal(t, []Recipient{{Address: "carol@example.com"}}, m.Cc, "binary after the address is not a name")
-	assert.Equal(t, "short preview", m.Preview)
-	assert.Equal(t, "<m1@example.com>", m.MessageID)
-	assert.Equal(t, "IPM.Note", m.ItemClass)
-	require.NotNil(t, m.Sent)
-	assert.True(t, m.Sent.Equal(sent))
-	assert.True(t, m.Received.Equal(sent.Add(time.Minute)))
-	assert.False(t, m.Read)
-	assert.Equal(t, "high", m.Importance)
-	assert.True(t, m.HasAttachments)
-	assert.Equal(t, []Attachment{{Name: "report.pdf", Size: 1234}}, m.Attachments)
-	assert.False(t, m.Confirmed, "the item block has no direct slot")
-	assert.Equal(t, 1, s.Stats.Unconfirmed)
-	assert.Empty(t, s.Stats.Damage)
 }
 
 // blockAt returns the file offset of the n-th valid block.
@@ -183,7 +191,7 @@ func TestLoadKeepsItemWithoutConversationAndSortsDamage(t *testing.T) {
 	data := hxtest.FileWithIndex([][]byte{
 		hxtest.Block(8, tRoot, rootPayload()),
 		hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
-		hxtest.Block(8, tItem, itemPayload(sent, false)),
+		hxtest.Block(8, tItem, itemPayload(old, sent, false)),
 		hxtest.Block(8, 0x18900001, filler),  // damaged, in a direct slot
 		hxtest.Block(8, 0x18900002, filler),  // damaged, no direct slot
 		hxtest.Block(16, 0x18900003, filler), // damaged type 16
@@ -205,10 +213,30 @@ func TestLoadKeepsItemWithoutConversationAndSortsDamage(t *testing.T) {
 	assert.Equal(t, 1, s.Stats.UndecodedBlocks)
 }
 
+func TestLoadReadFlag(t *testing.T) {
+	t.Parallel()
+	for name, l := range map[string]*itemLayout{"older": old, "16.118": v118} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obj := itemPayload(l, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), true)
+			obj[l.status] = l.readBit
+			data := hxtest.FileWithIndex([][]byte{
+				hxtest.Block(8, tRoot, rootPayload()),
+				hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+				hxtest.Block(8, tItem, obj),
+			}, []bool{true, true, true})
+			s, err := Load(data, "t.hxd")
+			require.NoError(t, err)
+			require.Len(t, s.Messages, 1)
+			assert.True(t, s.Messages[0].Read)
+		})
+	}
+}
+
 func TestLoadCountsItemsWithoutFolder(t *testing.T) {
 	t.Parallel()
-	obj := itemPayload(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), true)
-	copy(obj[itemFolderAt:], u64(0x18aaaaaa)) // not an object ID of this store
+	obj := itemPayload(old, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), true)
+	copy(obj[old.folder:], u64(0x18aaaaaa)) // not an object ID of this store
 	data := hxtest.FileWithIndex([][]byte{
 		hxtest.Block(8, tRoot, rootPayload()),
 		hxtest.Block(8, tItem, obj),
@@ -301,4 +329,41 @@ func TestTicksRejectsImplausible(t *testing.T) {
 	got := ticks(ticksOf(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)), 0)
 	require.NotNil(t, got)
 	assert.Equal(t, 2026, got.Year())
+}
+
+// loadItems loads a store with the root, the Inbox and the given item
+// blocks; direct says which item blocks have a direct index slot.
+func loadItems(t *testing.T, items [][]byte, direct []bool) *Store {
+	t.Helper()
+	blocks := make([][]byte, 0, 2+len(items))
+	blocks = append(blocks, hxtest.Block(8, tRoot, rootPayload()), hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)))
+	for _, p := range items {
+		blocks = append(blocks, hxtest.Block(8, tItem, p))
+	}
+	s, err := Load(hxtest.FileWithIndex(blocks, append([]bool{true, true}, direct...)), "t.hxd")
+	require.NoError(t, err)
+	return s
+}
+
+func TestLoadNewerCopyInUnknownLayout(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	newer := itemPayload(old, sent, false)
+	newer[old.stamp] = 10
+	anchor := bytes.Join([][]byte{u64(tItem), {0, 0, 0xc7}}, nil)
+	newer = bytes.Replace(newer, anchor, bytes.Join([][]byte{u64(tItem), {0, 0, 0xc8}}, nil), 1) // no text anchor
+	s := loadItems(t, [][]byte{itemPayload(old, sent, false), newer}, []bool{true, false})
+	require.Len(t, s.Messages, 1, "the readable copy is listed")
+	assert.False(t, s.Messages[0].Confirmed, "a newer copy may exist")
+}
+
+func TestLoadNewLayoutWithZeroConversation(t *testing.T) {
+	t.Parallel()
+	obj := itemPayload(v118, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), false)
+	copy(obj[v118.conv:], make([]byte, 8))
+	anchor := bytes.Join([][]byte{u64(tItem), {0, 0, 0xc7, 0, 0, 0, 0, 0, 0, 0, 0, 0}}, nil)
+	obj = bytes.Replace(obj, append(bytes.Clone(anchor), u64(tConv)...), append(bytes.Clone(anchor), u64(0)...), 1)
+	s := loadItems(t, [][]byte{obj}, []bool{true})
+	require.Len(t, s.Messages, 1, "the zero conversation field also matches the older layout")
+	assert.Equal(t, "18750010", s.Messages[0].FolderID)
 }

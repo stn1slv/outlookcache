@@ -52,6 +52,9 @@ func (c *Cache) Snapshot(ctx context.Context) (*Snapshot, error) {
 		path = p
 	}
 	sig := signature(path)
+	if sig != "" {
+		sig = path + "|" + sig // the default path can change between loads
+	}
 	if c.snap != nil && sig != "" && sig == c.sig && c.now().Sub(c.loaded) < c.ttl {
 		return c.snap, nil
 	}
