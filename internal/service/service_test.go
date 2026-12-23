@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -414,4 +417,48 @@ func TestTypeOf(t *testing.T) {
 	} {
 		assert.Equal(t, want, typeOf(class), class)
 	}
+}
+
+func TestSelectMessagesKeepsTheOrderOfParallelMatches(t *testing.T) {
+	t.Parallel()
+	batch := runtime.GOMAXPROCS(0) * batchPerWorker
+	total := 3*batch + 1
+	s := &Snapshot{Store: &store.Store{}}
+	for i := range total {
+		at := now.Add(-time.Duration(i) * time.Minute)
+		s.Store.Messages = append(s.Store.Messages, store.Message{ID: strconv.FormatInt(int64(0x1000+i), 16), Received: &at})
+	}
+	index := func(m store.Message) int { return int(now.Sub(*m.Received) / time.Minute) }
+	var calls atomic.Int64
+	match := func(m store.Message) (ok, unreadable bool) {
+		calls.Add(1)
+		return index(m)%3 == 0, index(m)%3 == 1
+	}
+
+	for _, limit := range []int{0, total} { // one batch, several batches
+		calls.Store(0)
+		l, err := s.selectMessages(context.Background(), Filter{Limit: limit}, options, match)
+		require.NoError(t, err)
+		require.Len(t, l.Messages, batch+1)
+		for i, m := range l.Messages {
+			require.Equal(t, i*3, index(m.Message))
+		}
+		assert.Equal(t, batch, l.UnreadableBodies)
+		assert.EqualValues(t, total, calls.Load())
+	}
+
+	calls.Store(0)
+	l, err := s.selectMessages(context.Background(), Filter{Limit: 2}, options, match)
+	require.NoError(t, err)
+	assert.Len(t, l.Messages, 2)
+	assert.True(t, l.More)
+	assert.Equal(t, 2, l.UnreadableBodies, "only messages before the end of the page count")
+	assert.EqualValues(t, batch, calls.Load(), "one batch is enough")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err = s.selectMessages(ctx, Filter{}, options, func(store.Message) (bool, bool) {
+		cancel()
+		return true, false
+	})
+	require.ErrorIs(t, err, context.Canceled, "a cancelled search returns no partial list")
 }

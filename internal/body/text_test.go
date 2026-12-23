@@ -23,6 +23,7 @@ func TestToText(t *testing.T) {
 		{"hidden cell without end tag", `<table><tr><td style="display:none">x<td>visible</td></tr></table><p>after</p>`, "visible\n\nafter"},
 		{"hidden list item", `<ul><li style="display:none">a<li>b</ul>`, "- b"},
 		{"hidden attribute and visibility", `<div hidden>a</div><span style="visibility:hidden">b</span><p>c</p>`, "c"},
+		{"styles that do not hide", `<p style="display: block; text-decoration:none">a</p><p style="DISPLAY:block;Display :none; display:  None">b</p>`, "a"},
 		{"preformatted text", "<p>code:</p><pre>  if x {\n    y()\n  }</pre>", "code:\n\n  if x {\n    y()\n  }"},
 		{"line breaks in source text", "<p>one\r\ntwo</p>", "one two"},
 	}

@@ -47,9 +47,9 @@ var (
 	quoteClasses = map[string]bool{"gmail_quote": true, "gmail_quote_container": true, "moz-cite-prefix": true, "outlookmessageheader": true}
 	quoteBorder  = regexp.MustCompile(`border-top:\s*solid\s+#(e1e1e1|b5c4df)`)
 	originalMsg  = regexp.MustCompile(`(?i)-{3,}\s*original message\s*-{3,}`)
-	// hidden matches inline styles that hide an element. Best effort: CSS
-	// in <style> blocks and other tricks are not evaluated.
-	hidden     = regexp.MustCompile(`display:\s*none|mso-hide:\s*all|visibility:\s*hidden`)
+	// hidden lists inline styles that hide an element. Best effort: CSS in
+	// <style> blocks and other tricks are not evaluated.
+	hidden     = []struct{ property, value string }{{"display:", "none"}, {"mso-hide:", "all"}, {"visibility:", "hidden"}}
 	spaceRun   = regexp.MustCompile(`[ \t\r\n\f\v\x{00a0}\x{200b}]+`)
 	blankLines = regexp.MustCompile(`\n{3,}`)
 	// separatorLine is a line of underscores or dashes that clients put
@@ -100,12 +100,14 @@ func (w *walker) node(n *html.Node, pre bool) bool {
 	case html.TextNode:
 		return w.text(n.Data, pre)
 	case html.ElementNode:
-		if skipped[n.DataAtom] || hasAttr(n, "hidden") || hidden.MatchString(strings.ToLower(attr(n, "style"))) {
+		if skipped[n.DataAtom] || hasAttr(n, "hidden") || hiddenStyle(attr(n, "style")) {
 			return true
 		}
-		if m := quoteStart(n); w.cut && m != "" {
-			w.marker = m
-			return false
+		if w.cut {
+			if m := quoteStart(n); m != "" {
+				w.marker = m
+				return false
+			}
 		}
 		w.open(n)
 		pre = pre || n.DataAtom == atom.Pre
@@ -215,10 +217,32 @@ func quoteStart(n *html.Node) string {
 	if n.DataAtom == atom.Blockquote && strings.EqualFold(attr(n, "type"), "cite") {
 		return "blockquote cite"
 	}
-	if n.DataAtom == atom.Div && quoteBorder.MatchString(strings.ToLower(attr(n, "style"))) {
-		return "border-top separator"
+	if n.DataAtom == atom.Div {
+		if style := strings.ToLower(attr(n, "style")); strings.Contains(style, "border-top") && quoteBorder.MatchString(style) {
+			return "border-top separator"
+		}
 	}
 	return ""
+}
+
+// hiddenStyle reports an inline style that hides an element. It compares
+// strings, because almost every element has a style and a regular expression
+// took a third of the time of a body search.
+func hiddenStyle(style string) bool {
+	style = strings.ToLower(style)
+	for _, h := range hidden {
+		for rest := style; ; {
+			_, after, ok := strings.Cut(rest, h.property)
+			if !ok {
+				break
+			}
+			if strings.HasPrefix(strings.TrimLeft(after, " \t\r\n\f"), h.value) {
+				return true
+			}
+			rest = after
+		}
+	}
+	return false
 }
 
 func attr(n *html.Node, key string) string {
