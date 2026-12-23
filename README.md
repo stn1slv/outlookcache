@@ -99,12 +99,16 @@ To serve only one account, use `"args": ["mcp", "--account", "you@example.com"]`
 |------|---------|----------------------------|
 | `list_accounts` | Mail accounts and the IDs of their standard folders. | `account` |
 | `list_folders` | Folders with total, unread and unconfirmed counts. | `account` |
-| `list_messages` | Messages without bodies, newest first. | `folder`, `unread_only` (`false`), `days` (`0`), `limit` (`50`), `confirmed_only` (`false`), `account` |
+| `list_messages` | Messages as short rows, newest first. | `folder`, `unread_only` (`false`), `days` (`0`), `limit` (`50`), `cursor`, `confirmed_only` (`false`), `account` |
 | `search_messages` | Text search in subject, preview, sender, recipients and attachment names. | `query` (required), `in_body` (`false`), and the arguments of `list_messages` |
-| `read_message` | One message with its body as plain text. | `id` (required, the `id` field of a row), `include_quoted` (`false`), `account` |
-| `read_thread` | The messages of a conversation with their bodies, oldest first. | `conversation_id` (required), `include_quoted` (`false`), `limit` (`20`), `account` |
+| `read_message` | One message with all fields and its body as plain text. | `id` (required, the `id` field of a row), `include_quoted` (`false`), `account` |
+| `read_thread` | The messages of a conversation with their bodies, oldest first. | `conversation_id` (required), `include_quoted` (`false`), `limit` (`20`), `cursor`, `account` |
 
 The server decodes the store on the first tool call and keeps it in memory. It decodes the store again when the TTL ends or when Outlook changes the file.
+
+A short row has what an assistant needs to choose a message: IDs, folder, date, sender, the first 3 To recipients, the number of all recipients, subject, the first 120 characters of the preview, and the `read` and `confirmed` flags. `has_attachments`, `importance` and `item_class` appear only when they differ from a normal message. `read_message` returns all fields. The CLI commands `messages` and `search` also print all fields except the body.
+
+When `more` is `true`, the response has a `next_cursor`. Send it as `cursor`, with the other arguments unchanged, to get the next page. New mail does not move the pages. In `read_thread` the next page holds older messages.
 
 Every tool response keeps its rows in `result`. It also has `more` (the limit cut off more matches), the values described in [Honest output](#honest-output), `partial` and `content_trust`.
 

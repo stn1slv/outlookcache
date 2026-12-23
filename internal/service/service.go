@@ -263,6 +263,7 @@ type Filter struct {
 	Unread        bool   // only unread messages
 	Days          int    // only messages received in the last N days
 	Limit         int    // maximum number of results, 0 for no limit
+	Cursor        string // List.Next of the page before this one
 	ConfirmedOnly bool   // only messages whose copy is in a direct index slot
 }
 
@@ -278,6 +279,8 @@ type List struct {
 	Messages []MessageRow
 	// More is true when the limit cut off further matches.
 	More bool
+	// Next is the cursor of the next page; empty when More is false.
+	Next string
 	// UnreadableBodies counts bodies a body search could not read; those
 	// messages may match but are not listed.
 	UnreadableBodies int
@@ -392,8 +395,8 @@ func (s *Snapshot) row(m store.Message) MessageRow {
 	return MessageRow{Message: m, FolderName: f.Name, FolderRole: f.Role}
 }
 
-// when returns the received time, else the sent time, else zero.
-func when(m store.Message) time.Time {
+// When returns the received time, else the sent time, else zero.
+func When(m store.Message) time.Time {
 	switch {
 	case m.Received != nil:
 		return *m.Received
@@ -405,7 +408,7 @@ func when(m store.Message) time.Time {
 
 // newer orders messages newest first; equal times by ID, as numbers.
 func newer(a, b store.Message) bool {
-	ta, tb := when(a), when(b)
+	ta, tb := When(a), When(b)
 	if !ta.Equal(tb) {
 		return ta.After(tb)
 	}
@@ -434,6 +437,14 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 	if err != nil {
 		return List{}, err
 	}
+	var after *store.Message
+	if f.Cursor != "" {
+		m, err := parseCursor(f.Cursor)
+		if err != nil {
+			return List{}, err
+		}
+		after = &m
+	}
 	var since time.Time
 	if f.Days > 0 {
 		since = opts.now().AddDate(0, 0, -f.Days)
@@ -445,7 +456,8 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 			folders != nil && !folders[m.FolderID],
 			f.Unread && m.Read,
 			f.ConfirmedOnly && !m.Confirmed,
-			f.Days > 0 && when(m).Before(since):
+			after != nil && !newer(*after, m),
+			f.Days > 0 && When(m).Before(since):
 			continue
 		}
 		candidates = append(candidates, m)
@@ -466,7 +478,7 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 			}
 		}
 		if f.Limit > 0 && len(out.Messages) == f.Limit {
-			out.More = true
+			out.More, out.Next = true, cursorOf(out.Messages[len(out.Messages)-1].Message)
 			break
 		}
 		out.Messages = append(out.Messages, s.row(m))
@@ -620,33 +632,33 @@ func (s *Snapshot) Message(ctx context.Context, id, account string, quoted bool,
 }
 
 // Thread returns the messages of a conversation with their bodies, oldest
-// first; with limit > 0 only the newest limit messages, and more is true
-// when older ones were left out. With account, only that account's
+// first; with limit > 0 only the newest limit messages, and next is the
+// cursor of the page with the older ones, or "". With account, only that account's
 // messages are included.
-func (s *Snapshot) Thread(ctx context.Context, conversationID, account string, quoted bool, limit int, opts Options) (out []MessageDetail, more bool, err error) {
+func (s *Snapshot) Thread(ctx context.Context, conversationID, account string, quoted bool, limit int, cursor string, opts Options) (out []MessageDetail, next string, err error) {
 	if err := opts.validate(); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	id, ok := canonID(conversationID)
 	if !ok {
-		return nil, false, fmt.Errorf("%w: conversation %q", ErrNotFound, conversationID)
+		return nil, "", fmt.Errorf("%w: conversation %q", ErrNotFound, conversationID)
 	}
-	list, err := s.selectMessages(ctx, Filter{Account: account, Limit: limit}, opts, func(m store.Message) (bool, bool) {
+	list, err := s.selectMessages(ctx, Filter{Account: account, Limit: limit, Cursor: cursor}, opts, func(m store.Message) (bool, bool) {
 		return m.ConversationID == id, false
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	if len(list.Messages) == 0 {
-		return nil, false, fmt.Errorf("%w: conversation %q", ErrNotFound, conversationID)
+	if len(list.Messages) == 0 && cursor == "" {
+		return nil, "", fmt.Errorf("%w: conversation %q", ErrNotFound, conversationID)
 	}
 	out = make([]MessageDetail, 0, len(list.Messages))
 	for i := len(list.Messages) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		row := list.Messages[i]
 		out = append(out, MessageDetail{MessageRow: row, Body: s.body(row.Message, quoted, opts.MaxContent)})
 	}
-	return out, list.More, nil
+	return out, list.Next, nil
 }
