@@ -417,3 +417,28 @@ func TestLoadZeroConversationInBothLayouts(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseCountsLayouts(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	moved := itemPayload(v118, sent, true) // a layout with the conversation ID 8 bytes higher
+	copy(moved[v118.conv:], make([]byte, 8))
+	copy(moved[v118.conv+8:], u64(tConv))
+	data := hxtest.FileWithIndex([][]byte{
+		hxtest.Block(8, tRoot, rootPayloadTail(v118Tail)),
+		hxtest.Block(8, tItem, itemPayload(old, sent, true)),
+		hxtest.Block(8, tItem, itemPayload(v118, sent, true)),
+		hxtest.Block(8, tItem, moved),
+		hxtest.Block(8, tItem, framing(tItem, typeMessage, 100, nil)),
+	}, []bool{true, true, true, true, true})
+	data[8] = 'j' // Load refuses this format version
+	_, err := Load(data, "t.hxd")
+	require.ErrorIs(t, err, ErrUnsupportedVersion)
+
+	d, err := Diagnose(data)
+	require.NoError(t, err)
+	assert.Equal(t, Diagnosis{
+		Layouts: map[string]int{"16.115": 1, "16.118": 1}, UnknownLayout: 1,
+		ConversationAt: map[int]int{v118.conv + 8: 1}, TooShort: 1, FolderRecords: 1,
+	}, d)
+}

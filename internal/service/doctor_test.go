@@ -1,0 +1,103 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/stn1slv/outlookcache/internal/hxtest"
+	"github.com/stn1slv/outlookcache/internal/store"
+)
+
+func TestDoctorReportsCountsWithoutMailContent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, hxtest.WriteSampleTwoAccounts(dir, now))
+	r, err := Doctor(context.Background(), filepath.Join(dir, "HxStore.hxd"), "1.2.3", quiet)
+	require.NoError(t, err)
+	assert.Equal(t, "1.2.3", r.Version)
+	assert.Empty(t, r.Problems)
+	assert.Equal(t, "0x69", r.Store.FormatVersion)
+	assert.Equal(t, 4, r.Items.Layouts["16.115"])
+	assert.Equal(t, 4, r.Messages.Total)
+	assert.Equal(t, 2, r.Messages.Unread)
+	assert.Equal(t, map[string]int{"inline": 1, "efmdata": 1, "none": 2}, r.Messages.BodyKinds)
+	assert.Equal(t, AccountReport{Total: 2, WithoutAddress: 1}, *r.Accounts)
+
+	out, err := json.Marshal(r)
+	require.NoError(t, err)
+	for _, private := range []string{
+		"example.com", "Alice", "Bob", "Quarterly", "Lunch", "report.pdf", "Projects", "Inbox", "18750", "18800", dir, "HxStore",
+	} {
+		assert.NotContains(t, string(out), private)
+	}
+}
+
+func TestDoctorReportsAStoreItCannotRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.hxd")
+	require.NoError(t, os.WriteFile(bad, make([]byte, 4096), 0o600))
+	require.NoError(t, hxtest.WriteSample(dir, now))
+	newer := filepath.Join(dir, "HxStore.hxd")
+	data, err := os.ReadFile(newer) //nolint:gosec // a test file
+	require.NoError(t, err)
+	data[8] = 'j'
+	require.NoError(t, os.WriteFile(newer, data, 0o600)) //nolint:gosec // a test file
+
+	for path, word := range map[string]string{
+		filepath.Join(dir, "missing.hxd"): "store_missing", bad: "not_an_hxstore_file", newer: "unsupported_format_version",
+	} {
+		r, err := Doctor(context.Background(), path, "test", nil)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), dir, "no path in the error")
+		assert.Equal(t, word, r.Store.Error)
+		assert.Equal(t, []string{"the store could not be read (" + word + ")"}, r.Problems)
+		out, err := json.Marshal(r)
+		require.NoError(t, err)
+		assert.NotContains(t, string(out), dir, "no path in the report")
+		if path == newer {
+			assert.Equal(t, 3, r.Items.Layouts["16.115"], "the layouts are checked for an unsupported version too")
+		}
+	}
+}
+
+func TestPublicErrorHidesPathsAndProfileNames(t *testing.T) {
+	t.Parallel()
+	for word, err := range map[string]error{
+		"several_profiles": fmt.Errorf("%w (Private Name)", ErrManyProfiles),
+		"no_access":        fmt.Errorf("%w: open /Users/private/x", ErrStoreAccess),
+		"other":            errors.New("read /Users/private/x"),
+	} {
+		got, public := publicError(err)
+		assert.Equal(t, word, got)
+		assert.NotContains(t, strings.ToLower(public.Error()), "private/")
+		assert.NotContains(t, public.Error(), "Private Name")
+	}
+}
+
+func TestFindProblems(t *testing.T) {
+	t.Parallel()
+	r := Report{
+		Store:    StoreReport{DamagedSections: 1, IndexUnreadable: true},
+		Messages: &MessageReport{Total: 100, Skipped: 5, WithoutSender: 6, UnknownFolder: 1, BodyKinds: map[string]int{store.BodyUnparsed: 7}},
+		Folders:  &FolderReport{UnnamedWithMail: 2}, Accounts: &AccountReport{},
+	}
+	r.findProblems()
+	assert.Equal(t, []string{
+		"6 message(s) have no sender", "7 message(s) have a body in an unknown layout", "1 message(s) are in unknown folders",
+		"2 folder(s) with messages have no name", "no account was found", "1 damaged section(s)", "the block index could not be read",
+	}, r.Problems, "5 skipped of 105 are not more than 5%")
+
+	r = Report{Messages: &MessageReport{Skipped: 9}, Folders: &FolderReport{}, Accounts: &AccountReport{Total: 1}}
+	r.findProblems()
+	assert.Equal(t, []string{"no message could be read", "9 message(s) could not be decoded"}, r.Problems)
+}

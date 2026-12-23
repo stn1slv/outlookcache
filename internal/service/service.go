@@ -137,28 +137,43 @@ type Snapshot struct {
 // and decodes it. The original file is only opened for reading. A nil
 // logger logs nothing.
 func Load(ctx context.Context, path string, logger *slog.Logger) (*Snapshot, error) {
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	path, data, err := readStore(ctx, path)
+	if err != nil {
+		return nil, err
 	}
+	return decode(data, path, logger)
+}
+
+// readStore returns the path of the store (the default profile when path is
+// "") and the content of a copy of it.
+func readStore(ctx context.Context, path string) (string, []byte, error) {
 	if path == "" {
 		p, err := DefaultStorePath()
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		path = p
 	}
 	if _, err := os.Stat(path); err != nil {
-		return nil, storeError(path, err)
+		return "", nil, storeError(path, err)
 	}
 	data, err := copyAndRead(ctx, path)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
-			return nil, storeError(path, err)
+			return "", nil, storeError(path, err)
 		}
-		return nil, err
+		return "", nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", nil, err
+	}
+	return path, data, nil
+}
+
+// decode decodes the content of the store at path.
+func decode(data []byte, path string, logger *slog.Logger) (*Snapshot, error) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	s, err := store.Load(data, filepath.Base(path))
 	if err != nil {

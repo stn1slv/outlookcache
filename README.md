@@ -41,9 +41,12 @@ outlookcache search "quarterly budget"        # text in subject, preview, sender
 outlookcache search "budget" --body           # also search the body text (slower)
 outlookcache read 18800001                    # one message with its body as plain text
 outlookcache thread 18800101                  # messages of a conversation, oldest first (the newest 20 by default)
+outlookcache doctor                           # a report for bug reports, without mail content
 ```
 
 `messages` and `search` print messages without bodies. Use the `id` of a row with `read`, and its `conversation_id` with `thread`. By default `read` and `thread` cut off quoted and forwarded text, so each message shows only its new text; `--quoted` keeps it.
+
+`doctor` checks how well this version reads your store. Its report holds only counts and version numbers. It has no mail content, names, addresses, IDs or paths.
 
 These commands print JSON to stdout and a summary to stderr, for example `# 12 result(s), 3 record(s) skipped, 0 damaged section(s), 123 undecoded block(s), 2 unconfirmed`. The values are explained in [Honest output](#honest-output).
 
@@ -141,7 +144,7 @@ New Outlook for Mac keeps its mail cache in `HxStore.hxd`, the "Hx" store also u
 
 The container format follows the public [HxStore specification](https://github.com/securized/hxstore-reverse-engineering) by securized. The record layout (folders, accounts, read state, recipients, attachments and bodies) was mapped for this project with Outlook 16.115. See [docs/STORAGE.md](docs/STORAGE.md) for the format, the confidence of each field and the open questions, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the license.
 
-A new Outlook version can change the layout. When that happens, the counts in the summary go up; please open an issue with the Outlook version and the summary line (never with mail content).
+A new Outlook version can change the layout. When that happens, run `outlookcache doctor` and look at `problems`. Then please [open an issue](https://github.com/stn1slv/outlookcache/issues/new/choose) with the report. Never add mail content to an issue.
 
 ## Privacy
 

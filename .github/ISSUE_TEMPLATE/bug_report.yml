@@ -1,0 +1,32 @@
+name: Bug report
+description: Messages, folders or bodies are missing or wrong, or a command fails.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Do not paste mail content, names, addresses or file paths.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The command or MCP tool you used, what you expected and what you got. Replace private text with `...`.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `outlookcache doctor`
+      description: |
+        Paste only the JSON report. It holds counts and version numbers, no mail content.
+        If your version has no `doctor` command, give the output of `outlookcache --version`, the Outlook version and the `#` summary line of `outlookcache messages`.
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: This issue has no mail content, names, addresses or file paths.
+          required: true

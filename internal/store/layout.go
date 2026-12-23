@@ -32,6 +32,7 @@ const (
 // conversation form has the same fields 10 bytes higher and the account
 // root at +32).
 type itemLayout struct {
+	name       string // the Outlook version it was measured on
 	minLen     int
 	stamp      int // 6 bytes
 	received   int // .NET ticks
@@ -54,7 +55,7 @@ type itemLayout struct {
 var layouts = [...]itemLayout{
 	// Older builds (measured with probes on 16.115.1, docs/STORAGE.md).
 	{
-		minLen: 1790, stamp: 360, received: 536, sent: 976, folder: 1156, conv: 436, replyTo: 1044,
+		name: "16.115", minLen: 1790, stamp: 360, received: 536, sent: 976, folder: 1156, conv: 436, replyTo: 1044,
 		importance: 1456, attach: 1758, attachBit: 0x40, status: 1762, readBit: 0x02,
 		lenMessageID: 1480, lenSubject: 1512, lenPreview: 1556, lenSenderName: 1640, lenSenderAddr: 1648, lenTopic: 1684,
 		lenClass: 1488,
@@ -63,7 +64,7 @@ var layouts = [...]itemLayout{
 	// flag bits moved differently (read: mark-unread probe; attachments:
 	// probes and the whole store).
 	{
-		minLen: 1830, stamp: 400, received: 576, sent: 1016, folder: 1196, conv: 476, replyTo: 1084,
+		name: "16.118", minLen: 1830, stamp: 400, received: 576, sent: 1016, folder: 1196, conv: 476, replyTo: 1084,
 		importance: 1496, attach: 1799, attachBit: 0x80, status: 1803, readBit: 0x08,
 		lenMessageID: 1520, lenSubject: 1552, lenPreview: 1596, lenSenderName: 1680, lenSenderAddr: 1688, lenTopic: 1724,
 		lenClass: 1528,
