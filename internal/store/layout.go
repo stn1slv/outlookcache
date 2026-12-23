@@ -224,8 +224,9 @@ type ItemText struct {
 // known layouts. It uses the length table of that layout: the
 // class is the first string that starts with "IPM." or "REPORT."; every
 // other field is the nearest unused string whose size matches its entry
-// (sender before the class; Message-ID and preview after it; subject and
-// topic after it first, then before it). Without a subject, the topic is
+// (sender before the class; preview after it; subject and topic after it
+// first, then before it), and the Message-ID is the last fitting one of the
+// IDs after the class. Without a subject, the topic is
 // used.
 func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
 	k := layoutOf(obj, id)
@@ -233,6 +234,11 @@ func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
 		return ItemText{}, false
 	}
 	return parseItemText(obj, id, conv, &layouts[k])
+}
+
+// isMessageID reports the shape of an Internet Message-ID.
+func isMessageID(s string) bool {
+	return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") && strings.Contains(s, "@")
 }
 
 func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) {
@@ -268,9 +274,17 @@ func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) 
 	}
 	t.SenderAddr = find(classAt-1, -1, u16(l.lenSenderAddr), func(s string) bool { return strings.Contains(s, "@") })
 	t.SenderName = find(classAt-1, -1, u16(l.lenSenderName), nil)
-	t.MessageID = find(classAt+1, len(run), u16(l.lenMessageID), func(s string) bool {
-		return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
-	})
+	// A reply holds the ID of the message it answers right before its own
+	// ID, often with the same size, so the last ID in a row that fits wins.
+	// The others are marked as used, so that no other field takes them.
+	for k, seen := classAt+1, false; k < len(run) && (!seen || isMessageID(run[k])); k++ {
+		if isMessageID(run[k]) {
+			seen, used[k] = true, true
+			if u16Size(run[k]) == u16(l.lenMessageID) {
+				t.MessageID = run[k]
+			}
+		}
+	}
 	// The preview comes before the subject after the class (positions +1
 	// to +4 against +3 and later on the whole store), so it is taken first;
 	// when both have the same size the earlier string is the preview.
