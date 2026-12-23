@@ -37,7 +37,9 @@ outlookcache accounts                         # mail accounts and the IDs of the
 outlookcache folders                          # folders with total, unread and unconfirmed counts
 outlookcache messages --folder inbox --unread # unread messages in the Inbox, newest first
 outlookcache messages --days 7                # messages of the last 7 days
-outlookcache search "quarterly budget"        # text in subject, preview, sender, recipients or attachment names
+outlookcache messages --from alice --since 2026-12-01 --type mail
+outlookcache search "quarterly budget"        # both words in subject, preview, sender, recipients or attachment names
+outlookcache search '"quarterly budget"'      # this exact phrase
 outlookcache search "budget" --body           # also search the body text (slower)
 outlookcache read 18800001                    # one message with its body as plain text
 outlookcache thread 18800101                  # messages of a conversation, oldest first (the newest 20 by default)
@@ -54,13 +56,17 @@ These commands print JSON to stdout and a summary to stderr, for example `# 12 r
 
 | Command | Flags and defaults |
 |---------|--------------------|
-| `messages` | `--folder`, `--unread`, `--days 0`, `--limit 50`, `--confirmed-only` |
+| `messages` | `--folder`, `--unread`, `--days 0`, `--since`, `--until`, `--from`, `--type`, `--limit 50`, `--confirmed-only` |
 | `search QUERY` | the same as `messages`, plus `--body` |
 | `read MESSAGE_ID` | `--quoted` |
 | `thread CONVERSATION_ID` | `--quoted`, `--limit 20` (the newest messages are kept) |
 | `mcp` | `--cache-ttl 3m` (a Go duration, such as `180s` or `3m`) |
 
 `--limit 0` means no limit. `--days 0` means all dates. `--folder` takes a folder ID, a role (`inbox`, `sent`, `drafts`, `deleted`, `junk`, `archive`, `outbox`) or a folder name, in this order.
+
+`--since` and `--until` take a day, such as `2026-12-01`, in the time zone of your computer. Both days are included. They also take an RFC 3339 time, such as `2026-12-01T09:00:00Z`. `--from` finds text in the name or address of the sender. `--type` is `mail`, `meeting` (requests, responses and cancellations) or `other`.
+
+`search` finds messages that contain every word of the query. The words can be in any order and in different fields, and case is ignored. A word also matches inside a longer word. Put an exact phrase in double quotes.
 
 Global flags:
 
@@ -99,8 +105,8 @@ To serve only one account, use `"args": ["mcp", "--account", "you@example.com"]`
 |------|---------|----------------------------|
 | `list_accounts` | Mail accounts and the IDs of their standard folders. | `account` |
 | `list_folders` | Folders with total, unread and unconfirmed counts. | `account` |
-| `list_messages` | Messages as short rows, newest first. | `folder`, `unread_only` (`false`), `days` (`0`), `limit` (`50`), `cursor`, `confirmed_only` (`false`), `account` |
-| `search_messages` | Text search in subject, preview, sender, recipients and attachment names. | `query` (required), `in_body` (`false`), and the arguments of `list_messages` |
+| `list_messages` | Messages as short rows, newest first. | `folder`, `unread_only` (`false`), `days` (`0`), `since`, `until`, `from`, `type`, `limit` (`50`), `cursor`, `confirmed_only` (`false`), `account` |
+| `search_messages` | Messages that contain every word of the query in subject, preview, sender, recipients or attachment names. | `query` (required), `in_body` (`false`), and the arguments of `list_messages` |
 | `read_message` | One message with all fields and its body as plain text. | `id` (required, the `id` field of a row), `include_quoted` (`false`), `account` |
 | `read_thread` | The messages of a conversation with their bodies, oldest first. | `conversation_id` (required), `include_quoted` (`false`), `limit` (`20`), `cursor`, `account` |
 

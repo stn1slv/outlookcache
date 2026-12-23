@@ -91,6 +91,18 @@ func TestMessages(t *testing.T) {
 		{"limit", Filter{Limit: 1}, []string{m3}},
 		{"account by address", Filter{Account: "bob@example.com", Folder: "inbox"}, []string{m1, m2}},
 		{"empty folder", Filter{Folder: "projects"}, []string{}},
+		{"from a name", Filter{From: " ALICE ex"}, []string{m1}},
+		{"from an address", Filter{From: "carol@"}, []string{m2}},
+		{"from nobody", Filter{From: "nobody"}, []string{}},
+		{"since a day", Filter{Since: "2026-11-25"}, []string{m3, m1}},
+		{"until a day, included", Filter{Until: "2026-11-23"}, []string{m2}},
+		{"one day", Filter{Since: "2026-11-23", Until: "2026-11-23"}, []string{m2}},
+		{"since a time", Filter{Since: "2026-11-25T11:15:00Z"}, []string{m3}},
+		{"until a time, not included", Filter{Until: "2026-11-25T12:30:00+01:00"}, []string{m1, m2}},
+		{"days and since", Filter{Days: 1, Since: "2026-11-01"}, []string{m3, m1}},
+		{"since and days", Filter{Days: 30, Since: "2026-11-25"}, []string{m3, m1}},
+		{"type mail", Filter{Type: " Mail"}, []string{m3, m1, m2}},
+		{"type meeting", Filter{Type: "meeting"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,29 +137,38 @@ func TestSearch(t *testing.T) {
 	s := sample(t)
 	ctx := context.Background()
 	for query, want := range map[string][]string{
-		"QUARTERLY":         {m3, m1},
-		"carol@example.com": {m2},
-		"report.pdf":        {m1},
-		"noon":              {m2}, // in the preview
-		"friday":            {m2},
-		"older text":        {},
+		"QUARTERLY":           {m3, m1},
+		"carol@example.com":   {m2},
+		"report.pdf":          {m1},
+		"noon":                {m2}, // in the preview
+		"friday":              {m2},
+		"older text":          {},
+		"numbers alice":       {m3, m1}, // words in different fields
+		"attached QUARTER":    {m1},     // any order, part of a word
+		"quarterly lunch":     {},       // every word must match
+		`"noon on friday"`:    {m2},
+		`"friday noon"`:       {},
+		`lunch "at noon"`:     {m2},
+		"\u201cat noon\u201d": {m2},
 	} {
 		l, err := s.Search(ctx, query, false, Filter{}, options)
 		require.NoError(t, err, query)
 		assert.Equal(t, want, ids(l), query)
 	}
-	l, err := s.Search(ctx, "older text", true, Filter{}, options)
+	l, err := s.Search(ctx, `quarterly "older text"`, true, Filter{}, options)
 	require.NoError(t, err)
-	assert.Equal(t, []string{m1}, ids(l), "body search includes quoted text")
+	assert.Equal(t, []string{m1}, ids(l), "words in the subject and in the quoted text of the body")
 	assert.Zero(t, l.UnreadableBodies)
 
 	s.Profile = t.TempDir() // the EFMData file of message 2 is now missing
-	l, err = s.Search(ctx, "friday at", true, Filter{}, options)
+	l, err = s.Search(ctx, `"friday at"`, true, Filter{}, options)
 	require.NoError(t, err)
 	assert.Empty(t, l.Messages)
 	assert.Equal(t, 1, l.UnreadableBodies, "an unreadable body is counted, not hidden")
-	_, err = s.Search(ctx, "  ", false, Filter{}, options)
-	require.ErrorIs(t, err, ErrInvalidArgument)
+	for _, empty := range []string{"  ", `""`, `" "`} {
+		_, err = s.Search(ctx, empty, false, Filter{}, options)
+		require.ErrorIs(t, err, ErrInvalidArgument, empty)
+	}
 }
 
 func TestMessageBodies(t *testing.T) {
@@ -352,5 +373,45 @@ func TestPagesFollowEachOther(t *testing.T) {
 	for _, bad := range []string{"x", "18800001", "2026-11-25T12:00:00Z", "2026-11-25T12:00:00Z_zz"} {
 		_, err := s.Messages(ctx, Filter{Cursor: bad}, options)
 		require.ErrorIs(t, err, ErrInvalidArgument, bad)
+	}
+}
+
+func TestFilterErrors(t *testing.T) {
+	t.Parallel()
+	s := sample(t)
+	for name, f := range map[string]Filter{
+		"type": {Type: "note"}, "since": {Since: "yesterday"}, "until": {Until: "23.12.2026"},
+		"since must be before until": {Since: "2026-11-25", Until: "2026-11-24"},
+	} {
+		_, err := s.Messages(context.Background(), f, options)
+		require.ErrorIs(t, err, ErrInvalidArgument, name)
+		require.ErrorContains(t, err, name)
+	}
+}
+
+func TestFilterDaysUseTheLocalZone(t *testing.T) {
+	t.Parallel()
+	zone := time.FixedZone("test", 2*3600)
+	since, until, err := Filter{Since: "2026-11-25", Until: "2026-11-25"}.dateRange(now.In(zone))
+	require.NoError(t, err)
+	assert.True(t, since.Equal(time.Date(2026, 11, 24, 22, 0, 0, 0, time.UTC)))
+	assert.True(t, until.Equal(time.Date(2026, 11, 25, 22, 0, 0, 0, time.UTC)))
+
+	s := &Snapshot{Store: &store.Store{Messages: []store.Message{{ID: "a1"}}}}
+	for _, f := range []Filter{{Since: "2026-11-25"}, {Until: "2026-11-25"}} {
+		l, err := s.Messages(context.Background(), f, options)
+		require.NoError(t, err)
+		assert.Empty(t, l.Messages, "a message without a time is in no date range")
+	}
+}
+
+func TestTypeOf(t *testing.T) {
+	t.Parallel()
+	for class, want := range map[string]string{
+		"IPM.Note": TypeMail, "ipm.note.Rules.OofTemplate.Microsoft": TypeMail, "IPM.Notebook": TypeOther,
+		"IPM.Schedule.Meeting.Request": TypeMeeting, "IPM.Schedule.Meeting.Resp.Pos": TypeMeeting,
+		"REPORT.IPM.Note.NDR": TypeOther, "": TypeOther,
+	} {
+		assert.Equal(t, want, typeOf(class), class)
 	}
 }

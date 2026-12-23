@@ -190,6 +190,26 @@ func TestCompactRowShortensLongFields(t *testing.T) {
 	assert.Equal(t, messageRow{}, compactRow(service.MessageRow{Message: store.Message{Importance: "normal", ItemClass: "IPM.Note"}}))
 }
 
+func TestFilterArguments(t *testing.T) {
+	t.Parallel()
+	session := connect(t, "", nil)
+	today := time.Now().Format(time.DateOnly)
+	for _, tt := range []struct {
+		args map[string]any
+		want int
+	}{
+		{map[string]any{"from": "alice"}, 1},
+		{map[string]any{"type": "meeting"}, 0},
+		{map[string]any{"type": "mail", "until": today}, 3},
+		{map[string]any{"since": "2020-01-01", "until": "2020-01-31"}, 0},
+	} {
+		assert.Len(t, call(t, session, "list_messages", tt.args).Result, tt.want, "%v", tt.args)
+		tt.args["query"] = "e"
+		assert.Len(t, call(t, session, "search_messages", tt.args).Result, tt.want, "search %v", tt.args)
+	}
+	assert.Contains(t, callError(t, session, "list_messages", map[string]any{"type": "x"}), "invalid argument")
+}
+
 func TestArgumentErrors(t *testing.T) {
 	t.Parallel()
 	session := connect(t, "", nil)
@@ -317,7 +337,7 @@ func TestPartialWhenABodyCannotBeRead(t *testing.T) {
 	out = call(t, missing, "read_message", map[string]any{"id": "18800002"})
 	assert.True(t, out.Partial)
 	assert.Equal(t, 1, out.UnreadableBodies)
-	out = call(t, missing, "search_messages", map[string]any{"query": "friday at", "in_body": true})
+	out = call(t, missing, "search_messages", map[string]any{"query": `"friday at"`, "in_body": true})
 	assert.True(t, out.Partial)
 	assert.Equal(t, 1, out.UnreadableBodies)
 }

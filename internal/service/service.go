@@ -262,6 +262,10 @@ type Filter struct {
 	Folder        string // folder ID, else role (inbox, sent, ...), else name; ignoring case
 	Unread        bool   // only unread messages
 	Days          int    // only messages received in the last N days
+	Since         string // only messages from this day or RFC 3339 time on
+	Until         string // only messages up to the end of this day, or before this RFC 3339 time
+	From          string // text in the sender's name or address, ignoring case
+	Type          string // TypeMail, TypeMeeting or TypeOther, ignoring case
 	Limit         int    // maximum number of results, 0 for no limit
 	Cursor        string // List.Next of the page before this one
 	ConfirmedOnly bool   // only messages whose copy is in a direct index slot
@@ -270,6 +274,11 @@ type Filter struct {
 func (f Filter) validate() error {
 	if f.Days < 0 || f.Limit < 0 {
 		return fmt.Errorf("%w: days and limit must be 0 or more", ErrInvalidArgument)
+	}
+	switch f.messageType() {
+	case "", TypeMail, TypeMeeting, TypeOther:
+	default:
+		return fmt.Errorf("%w: type must be mail, meeting or other", ErrInvalidArgument)
 	}
 	return nil
 }
@@ -445,10 +454,11 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 		}
 		after = &m
 	}
-	var since time.Time
-	if f.Days > 0 {
-		since = opts.now().AddDate(0, 0, -f.Days)
+	since, until, err := f.dateRange(opts.now())
+	if err != nil {
+		return List{}, err
 	}
+	from, wantType := strings.ToLower(strings.TrimSpace(f.From)), f.messageType()
 	var candidates []store.Message
 	for _, m := range s.Store.Messages {
 		switch {
@@ -457,7 +467,10 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 			f.Unread && m.Read,
 			f.ConfirmedOnly && !m.Confirmed,
 			after != nil && !newer(*after, m),
-			f.Days > 0 && When(m).Before(since):
+			!since.IsZero() && When(m).Before(since),
+			!until.IsZero() && (When(m).IsZero() || !When(m).Before(until)),
+			from != "" && !sentBy(m, from),
+			wantType != "" && typeOf(m.ItemClass) != wantType:
 			continue
 		}
 		candidates = append(candidates, m)
@@ -491,27 +504,27 @@ func (s *Snapshot) Messages(ctx context.Context, f Filter, opts Options) (List, 
 	return s.selectMessages(ctx, f, opts, nil)
 }
 
-// Search returns messages whose subject, preview, sender, recipients or
-// attachment names contain query, ignoring case. With inBody it also
-// searches the body text (quoted text included), which reads bodies and
-// is slower; bodies that cannot be read are counted in the result.
+// Search returns messages that contain every word of query, ignoring case,
+// in the subject, preview, sender, recipients or attachment names. The
+// words can be in different fields; text in double quotes is one word. With
+// inBody it also searches the body text (quoted text included), which reads
+// bodies and is slower; bodies that cannot be read are counted in the
+// result.
 func (s *Snapshot) Search(ctx context.Context, query string, inBody bool, f Filter, opts Options) (List, error) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
+	terms := queryTerms(query)
+	if len(terms) == 0 {
 		return List{}, fmt.Errorf("%w: empty search text", ErrInvalidArgument)
 	}
 	return s.selectMessages(ctx, f, opts, func(m store.Message) (bool, bool) {
-		if strings.Contains(strings.ToLower(headerText(m)), q) {
-			return true, false
-		}
-		if !inBody {
-			return false, false
+		missing := missingTerms(strings.ToLower(headerText(m)), terms)
+		if len(missing) == 0 || !inBody {
+			return len(missing) == 0, false
 		}
 		b := s.body(m, true, 0)
 		if b.Error != "" || b.Kind == store.BodyUnparsed {
 			return false, true
 		}
-		return strings.Contains(strings.ToLower(b.Text), q), false
+		return len(missingTerms(strings.ToLower(b.Text), missing)) == 0, false
 	})
 }
 
