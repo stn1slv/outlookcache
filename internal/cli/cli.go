@@ -214,6 +214,10 @@ func messageFilterFlags(cmd *cobra.Command, f *service.Filter) {
 	cmd.Flags().StringVar(&f.Folder, "folder", "", "only this folder: an ID, else a role (inbox, sent, drafts, deleted, junk, archive, outbox), else a name")
 	cmd.Flags().BoolVar(&f.Unread, "unread", false, "only unread messages")
 	cmd.Flags().IntVar(&f.Days, "days", 0, "only messages of the last N days, 0 for all")
+	cmd.Flags().StringVar(&f.Since, "since", "", "only messages from this day on, for example 2026-12-01 (or an RFC 3339 time)")
+	cmd.Flags().StringVar(&f.Until, "until", "", "only messages up to and including this day (or before an RFC 3339 time)")
+	cmd.Flags().StringVar(&f.From, "from", "", "only messages whose sender name or address contains this text")
+	cmd.Flags().StringVar(&f.Type, "type", "", "only this type: mail, meeting or other")
 	cmd.Flags().IntVar(&f.Limit, "limit", 50, limitHelp)
 	cmd.Flags().BoolVar(&f.ConfirmedOnly, "confirmed-only", false, "hide messages that may be deleted (confirmed: false)")
 }
@@ -290,8 +294,11 @@ func searchCommand(g *globals) *cobra.Command {
 	var inBody bool
 	cmd := &cobra.Command{
 		Use:   "search QUERY",
-		Short: "Find messages whose subject, preview, sender, recipients or attachment names contain QUERY, ignoring case",
-		Args:  cobra.ExactArgs(1),
+		Short: "Find messages that contain every word of QUERY",
+		Long: "Find messages that contain every word of QUERY in the subject, preview, sender, recipients or attachment names, ignoring case.\n" +
+			"The words can be in any order and in different fields. Part of a word matches too.\n" +
+			"Text in double quotes must match as a whole, for example: outlookcache search '\"quarterly budget\" draft'",
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			snap, err := g.load()
 			if err != nil {

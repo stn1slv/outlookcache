@@ -88,6 +88,8 @@ func TestListCommands(t *testing.T) {
 		{[]string{"messages", "--limit", "1"}, 1, nil, "# 1 result(s) (limit reached, more exist), " + stats + ", 0 unconfirmed"},
 		{[]string{"search", "LUNCH"}, 1, map[string]any{"id": "18800002", "confirmed": false}, ""},
 		{[]string{"search", "older text"}, 0, nil, ""},
+		{[]string{"search", "numbers alice", "--type", "mail", "--from", "alice", "--since", "2020-01-01"}, 1, map[string]any{"id": "18800001"}, ""},
+		{[]string{"messages", "--until", "2020-01-01"}, 0, nil, ""},
 		{[]string{"search", "older text", "--body"}, 1, nil, ""},
 		{[]string{"thread", "18800101"}, 2, map[string]any{"id": "18800001"}, "# 2 result(s), " + stats + ", 0 unconfirmed"},
 		{[]string{"thread", "18800101", "--limit", "1"}, 1, map[string]any{"id": "18800003"}, "# 1 result(s) (limit reached, more exist), " + stats + ", 0 unconfirmed"},

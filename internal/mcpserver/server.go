@@ -107,6 +107,10 @@ type filterArgs struct {
 	Folder        string `json:"folder,omitempty" jsonschema:"folder ID, or role (inbox, sent, drafts, deleted, junk, archive, outbox), or folder name; empty for all folders"`
 	UnreadOnly    *bool  `json:"unread_only,omitempty" jsonschema:"only unread messages"`
 	Days          *int   `json:"days,omitempty" jsonschema:"only messages received in the last N days; 0 for all"`
+	Since         string `json:"since,omitempty" jsonschema:"only messages from this day on, such as 2026-12-01, in the time zone of the computer; or an RFC 3339 time"`
+	Until         string `json:"until,omitempty" jsonschema:"only messages up to and including this day; or before an RFC 3339 time"`
+	From          string `json:"from,omitempty" jsonschema:"only messages whose sender name or address contains this text, ignoring case"`
+	Type          string `json:"type,omitempty" jsonschema:"only this type: mail, meeting (requests, responses and cancellations) or other"`
 	Limit         *int   `json:"limit,omitempty" jsonschema:"maximum number of results (default 50); 0 for no limit"`
 	Cursor        string `json:"cursor,omitempty" jsonschema:"next_cursor of the previous result, to get the next page; keep the other arguments the same"`
 	ConfirmedOnly *bool  `json:"confirmed_only,omitempty" jsonschema:"hide messages that may be deleted (confirmed false)"`
@@ -114,7 +118,7 @@ type filterArgs struct {
 
 type searchArgs struct {
 	filterArgs
-	Query  string `json:"query" jsonschema:"text to find in subject, preview, sender, recipients or attachment names, ignoring case"`
+	Query  string `json:"query" jsonschema:"words to find in subject, preview, sender, recipients or attachment names, ignoring case; every word must match, in any order; put an exact phrase in double quotes"`
 	InBody *bool  `json:"in_body,omitempty" jsonschema:"also search the body text (slower)"`
 }
 
@@ -199,6 +203,7 @@ func (in filterArgs) check() error {
 func (in filterArgs) filter(account string) service.Filter {
 	return service.Filter{
 		Account: account, Folder: in.Folder, Unread: orDefault(in.UnreadOnly, false), Days: orDefault(in.Days, 0),
+		Since: in.Since, Until: in.Until, From: in.From, Type: in.Type,
 		Limit: orDefault(in.Limit, 50), Cursor: in.Cursor, ConfirmedOnly: orDefault(in.ConfirmedOnly, false),
 	}
 }
@@ -247,7 +252,7 @@ func New(cache *service.Cache, opts service.Options, version, account string) *m
 
 	mcp.AddTool(s, tool("list_messages",
 		"List messages as short rows, newest first: subject, from, the first recipients, date, read state, the start of the preview, folder, conversation_id and confirmed. "+
-			"Use unread_only for unread mail and days for recent mail. When more is true, call again with cursor set to next_cursor. Use read_message for the body and all fields."),
+			"Use unread_only for unread mail, days or since and until for dates, from for a sender and type for meetings. When more is true, call again with cursor set to next_cursor. Use read_message for the body and all fields."),
 		func(ctx context.Context, _ *mcp.CallToolRequest, in filterArgs) (*mcp.CallToolResult, Result[messageRow], error) {
 			if err := in.check(); err != nil {
 				return nil, Result[messageRow]{}, err
@@ -265,7 +270,7 @@ func New(cache *service.Cache, opts service.Options, version, account string) *m
 		})
 
 	mcp.AddTool(s, tool("search_messages",
-		"Find messages whose subject, preview, sender, recipients or attachment names contain the query, ignoring case; in_body also searches the body text. Newest first, with the same short rows and cursor as list_messages."),
+		"Find messages that contain every word of the query in subject, preview, sender, recipients or attachment names, ignoring case; an exact phrase goes in double quotes; in_body also searches the body text. Newest first, with the same short rows and cursor as list_messages."),
 		func(ctx context.Context, _ *mcp.CallToolRequest, in searchArgs) (*mcp.CallToolResult, Result[messageRow], error) {
 			if strings.TrimSpace(in.Query) == "" {
 				return nil, Result[messageRow]{}, fmt.Errorf("%w: query is required", ErrInvalidArgument)
