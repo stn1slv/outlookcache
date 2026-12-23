@@ -44,6 +44,7 @@ func connect(t *testing.T, account string, mutate func(dir string)) *mcp.ClientS
 type envelopeOut struct {
 	Result           []map[string]any `json:"result"`
 	More             bool             `json:"more"`
+	NextCursor       string           `json:"next_cursor"`
 	SkippedRecords   int              `json:"skipped_records"`
 	DamagedSections  []any            `json:"damaged_sections"`
 	UndecodedBlocks  int              `json:"undecoded_blocks"`
@@ -133,6 +134,60 @@ func TestTools(t *testing.T) {
 	out = call(t, session, "read_thread", map[string]any{"conversation_id": "18800101"})
 	require.Len(t, out.Result, 2)
 	assert.Equal(t, "18800001", out.Result[0]["id"], "oldest first")
+}
+
+func TestCompactRowsAndPages(t *testing.T) {
+	t.Parallel()
+	session := connect(t, "", nil)
+	out := call(t, session, "list_messages", map[string]any{"folder": "inbox", "limit": 1})
+	require.Len(t, out.Result, 1)
+	row := out.Result[0]
+	assert.NotEmpty(t, row["date"])
+	delete(row, "date")
+	assert.Equal(t, map[string]any{
+		"id": "18800001", "conversation_id": "18800101", "account_id": "18750001", "folder": "Inbox",
+		"from": "Alice Example <alice@example.com>", "to": []any{"Bob Other"}, "recipients": 1.0,
+		"subject": "Quarterly numbers", "preview": "The numbers are attached.",
+		"read": false, "confirmed": true, "has_attachments": true, "importance": "high",
+	}, row)
+	require.True(t, out.More)
+
+	out = call(t, session, "list_messages", map[string]any{"folder": "inbox", "limit": 1, "cursor": out.NextCursor})
+	require.Len(t, out.Result, 1)
+	assert.Equal(t, "18800002", out.Result[0]["id"])
+	assert.False(t, out.More)
+	assert.Empty(t, out.NextCursor)
+
+	out = call(t, session, "search_messages", map[string]any{"query": "quarterly", "limit": 1})
+	require.Len(t, out.Result, 1)
+	assert.Equal(t, "18800003", out.Result[0]["id"])
+	out = call(t, session, "search_messages", map[string]any{"query": "quarterly", "limit": 1, "cursor": out.NextCursor})
+	require.Len(t, out.Result, 1)
+	assert.Equal(t, "18800001", out.Result[0]["id"])
+
+	out = call(t, session, "read_thread", map[string]any{"conversation_id": "18800101", "limit": 1})
+	require.Len(t, out.Result, 1)
+	assert.Equal(t, "18800003", out.Result[0]["id"], "the newest message first")
+	out = call(t, session, "read_thread", map[string]any{"conversation_id": "18800101", "limit": 1, "cursor": out.NextCursor})
+	require.Len(t, out.Result, 1)
+	assert.Equal(t, "18800001", out.Result[0]["id"], "then the older one")
+	assert.False(t, out.More)
+
+	assert.Contains(t, callError(t, session, "list_messages", map[string]any{"cursor": "2"}), "invalid argument")
+}
+
+func TestCompactRowShortensLongFields(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 11, 20, 10, 0, 0, 123, time.UTC)
+	r := compactRow(service.MessageRow{FolderRole: "outbox", Message: store.Message{
+		Preview: strings.Repeat("я", 121), From: &store.Recipient{Name: "Only Name"}, Sent: &sent, ItemClass: "IPM.Schedule.Meeting.Request",
+		To: []store.Recipient{{Address: "a@example.com"}, {Name: "B"}, {Name: "C"}, {Name: "D"}}, Cc: []store.Recipient{{Name: "E"}},
+	}})
+	assert.Equal(t, messageRow{
+		Folder: "outbox", Date: "2026-11-20T10:00:00Z", From: "Only Name", To: []string{"a@example.com", "B", "C"}, Recipients: 5,
+		Preview: strings.Repeat("я", 120) + "…", ItemClass: "IPM.Schedule.Meeting.Request",
+	}, r)
+	assert.Equal(t, messageRow{}, compactRow(service.MessageRow{Message: store.Message{Importance: "normal", ItemClass: "IPM.Note"}}))
 }
 
 func TestArgumentErrors(t *testing.T) {

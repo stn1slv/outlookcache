@@ -350,11 +350,11 @@ func threadCommand(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, more, err := snap.Thread(g.ctx, args[0], g.account, quoted, limit, g.options())
+			out, next, err := snap.Thread(g.ctx, args[0], g.account, quoted, limit, "", g.options())
 			if err != nil {
 				return err
 			}
-			sum := summary{count: len(out), more: more, withUnconf: true}
+			sum := summary{count: len(out), more: next != "", withUnconf: true}
 			for _, m := range out {
 				if !m.Confirmed {
 					sum.unconfirmed++

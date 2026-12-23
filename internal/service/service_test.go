@@ -206,25 +206,25 @@ func TestThread(t *testing.T) {
 	t.Parallel()
 	s := sample(t)
 	ctx := context.Background()
-	th, more, err := s.Thread(ctx, "18800101", "", false, 0, options)
+	th, next, err := s.Thread(ctx, "18800101", "", false, 0, "", options)
 	require.NoError(t, err)
-	assert.False(t, more)
+	assert.Empty(t, next)
 	require.Len(t, th, 2)
 	assert.Equal(t, m1, th[0].ID, "oldest first")
 	assert.Equal(t, m3, th[1].ID)
 	assert.Equal(t, "The numbers are attached.", th[0].Body.Text)
 
-	th, more, err = s.Thread(ctx, "18800101", "", false, 1, options)
+	th, next, err = s.Thread(ctx, "18800101", "", false, 1, "", options)
 	require.NoError(t, err)
-	assert.True(t, more)
+	assert.NotEmpty(t, next)
 	require.Len(t, th, 1)
 	assert.Equal(t, m3, th[0].ID, "the limit keeps the newest messages")
 
-	_, _, err = s.Thread(ctx, "18800199", "", false, 0, options)
+	_, _, err = s.Thread(ctx, "18800199", "", false, 0, "", options)
 	require.ErrorIs(t, err, ErrNotFound)
-	_, _, err = s.Thread(ctx, "18800101", "bob@example.com", false, 0, options)
+	_, _, err = s.Thread(ctx, "18800101", "bob@example.com", false, 0, "", options)
 	require.NoError(t, err)
-	_, _, err = s.Thread(ctx, "zz", "", false, 0, options)
+	_, _, err = s.Thread(ctx, "zz", "", false, 0, "", options)
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
@@ -310,4 +310,47 @@ func TestFindStore(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // let TempDir clean up
 	_, err = FindStore(dir)
 	require.ErrorIs(t, err, ErrStoreAccess)
+}
+
+func TestPagesFollowEachOther(t *testing.T) {
+	t.Parallel()
+	s := sample(t)
+	ctx := context.Background()
+	got := make([]string, 0, 3)
+	f := Filter{Limit: 1}
+	for range 3 {
+		l, err := s.Messages(ctx, f, options)
+		require.NoError(t, err)
+		require.Len(t, l.Messages, 1)
+		assert.Equal(t, l.More, l.Next != "")
+		got = append(got, l.Messages[0].ID)
+		f.Cursor = l.Next
+		if len(got) == 1 { // new mail between two pages
+			at := now.Add(time.Hour)
+			s.Store.Messages = append(s.Store.Messages, store.Message{ID: "18800009", Received: &at})
+		}
+	}
+	assert.Equal(t, []string{m3, m1, m2}, got, "new mail neither repeats nor hides a message")
+	assert.Empty(t, f.Cursor, "the last page has no cursor")
+
+	// Messages with equal or missing times are ordered by ID.
+	at := now.Add(-time.Hour)
+	s = &Snapshot{Store: &store.Store{Messages: []store.Message{
+		{ID: "a1", Received: &at}, {ID: "a2", Received: &at}, {ID: "a3"}, {ID: "a4"},
+	}}}
+	got, f = nil, Filter{Limit: 1}
+	for {
+		l, err := s.Messages(ctx, f, options)
+		require.NoError(t, err)
+		got = append(got, ids(l)...)
+		if f.Cursor = l.Next; f.Cursor == "" {
+			break
+		}
+	}
+	assert.Equal(t, []string{"a2", "a1", "a4", "a3"}, got)
+
+	for _, bad := range []string{"x", "18800001", "2026-11-25T12:00:00Z", "2026-11-25T12:00:00Z_zz"} {
+		_, err := s.Messages(ctx, Filter{Cursor: bad}, options)
+		require.ErrorIs(t, err, ErrInvalidArgument, bad)
+	}
 }
