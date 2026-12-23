@@ -236,8 +236,8 @@ func ParseItemText(obj []byte, id, conv uint64) (ItemText, bool) {
 	return parseItemText(obj, id, conv, &layouts[k])
 }
 
-// isMessageID reports the shape of an Internet Message-ID.
-func isMessageID(s string) bool {
+// IsMessageID reports the shape of an Internet Message-ID.
+func IsMessageID(s string) bool {
 	return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") && strings.Contains(s, "@")
 }
 
@@ -277,8 +277,8 @@ func parseItemText(obj []byte, id, conv uint64, l *itemLayout) (ItemText, bool) 
 	// A reply holds the ID of the message it answers right before its own
 	// ID, often with the same size, so the last ID in a row that fits wins.
 	// The others are marked as used, so that no other field takes them.
-	for k, seen := classAt+1, false; k < len(run) && (!seen || isMessageID(run[k])); k++ {
-		if isMessageID(run[k]) {
+	for k, seen := classAt+1, false; k < len(run) && (!seen || IsMessageID(run[k])); k++ {
+		if IsMessageID(run[k]) {
 			seen, used[k] = true, true
 			if u16Size(run[k]) == u16(l.lenMessageID) {
 				t.MessageID = run[k]

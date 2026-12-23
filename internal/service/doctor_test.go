@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -100,4 +101,27 @@ func TestFindProblems(t *testing.T) {
 	r = Report{Messages: &MessageReport{Skipped: 9}, Folders: &FolderReport{}, Accounts: &AccountReport{Total: 1}}
 	r.findProblems()
 	assert.Equal(t, []string{"no message could be read", "9 message(s) could not be decoded"}, r.Problems)
+}
+
+func TestDoctorFindsWrongMessageIDs(t *testing.T) {
+	t.Parallel()
+	later := now.Add(time.Hour)
+	report := func(ms ...store.Message) *Report {
+		r := &Report{}
+		r.count(&Snapshot{Store: &store.Store{Messages: ms, Accounts: []store.Account{{ID: "a1", Address: "x"}}}})
+		r.findProblems()
+		return r
+	}
+	msg := func(id, subject string, sent time.Time) store.Message {
+		return store.Message{MessageID: id, Subject: subject, Sent: &sent, Received: &sent, From: &store.Recipient{Name: "A"}}
+	}
+
+	r := report(msg("<1@x>", "one", now), msg("<1@x>", "two", later), msg("<2@x>", "<1@x>", now))
+	assert.Equal(t, 2, r.Messages.SharedMessageID)
+	assert.Equal(t, 1, r.Messages.SubjectIsID)
+	assert.Equal(t, []string{"1 message(s) have a message ID as the subject", "2 message(s) share a message ID with another message"}, r.Problems)
+
+	r = report(msg("<1@x>", "one", now), msg("<1@x>", "one", now), msg("", "a", now), msg("", "b", later))
+	assert.Zero(t, r.Messages.SharedMessageID, "copies of one message, and messages without an ID, are fine")
+	assert.Empty(t, r.Problems)
 }
