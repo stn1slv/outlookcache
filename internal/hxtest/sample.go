@@ -100,16 +100,20 @@ func slotRef(id, owner uint64) []byte {
 	return bytes.Join([][]byte{{0x4d, 0}, make([]byte, 8), le64(id), {2, 0, 0, 0}, le64(owner), le64(id), le64(owner)}, nil)
 }
 
+// folderRecord is one entry of a folder list: the folder ID, then the
+// parent ID, the sort key and the name.
 func folderRecord(parent, id, owner uint64, name string) []byte {
 	return bytes.Join([][]byte{
-		{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0},
-		le64(parent),
-		{0x0e, 0x7c, 0x0e, 0x0a, 0x01, 0x12, 0x00},
-		u16z(name),
 		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, 0xd8, 0x04, 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
 		make([]byte, 9), le64(id),
 		{2, 0, 0, 0},
 		le64(owner), make([]byte, 16),
+		{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0},
+		le64(id), make([]byte, 20), // the folder's own list head
+		{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0},
+		le64(parent),
+		{0x0e, 0x7c, 0x0e, 0x0a, 0x01, 0x01, 0x01, 0x01, 0x00},
+		u16z(name),
 	}, nil)
 }
 

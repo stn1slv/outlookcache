@@ -113,24 +113,52 @@ func TestReadFolderRecords(t *testing.T) {
 	for name, tail := range map[string]uint16{"older": oldTail, "16.118": v118Tail} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := bytes.Join([][]byte{make([]byte, 10), folderRecord(tail, tRoot, tInbox, tRoot, "Budget"), make([]byte, 10)}, nil)
-			got := readFolderRecords(p, nil)
-			require.Len(t, got, 1)
-			assert.Equal(t, folderRec{id: tInbox, parent: tRoot, owner: tRoot, name: "Budget"}, got[0])
-			assert.Empty(t, readFolderRecords(p, idSpace{tRoot: true}), "folder ID not in the store")
+			count := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0} // sometimes between two records
+			p := bytes.Join([][]byte{
+				make([]byte, 10),
+				folderRecord(tail, tRoot, tInbox, "Budget"), count,
+				folderRecord(tail, tInbox, tSent, "Q3 - plans"),
+				folderRecord(tail, tRoot, tItem, "Отчёты"), make([]byte, 10),
+			}, nil)
+			assert.Equal(t, []FolderRecord{
+				{ID: tInbox, Parent: tRoot, Owner: tRoot, Name: "Budget"},
+				{ID: tSent, Parent: tInbox, Owner: tRoot, Name: "Q3 - plans"},
+				{ID: tItem, Parent: tRoot, Owner: tRoot, Name: "Отчёты"},
+			}, ReadFolderRecords(p), "a name belongs to the ID before it")
 		})
 	}
 }
 
+func TestReadFolderRecordsWithoutName(t *testing.T) {
+	t.Parallel()
+	named := folderRecord(v118Tail, tRoot, tInbox, "Budget")
+	at := bytes.Index(named, []byte{0x0e, 0x7c})
+	p := bytes.Join([][]byte{named[:at], make([]byte, 12), folderRecord(v118Tail, tRoot, tSent, "Sent Items")}, nil)
+	assert.Equal(t, []FolderRecord{
+		{ID: tInbox, Parent: tRoot, Owner: tRoot},
+		{ID: tSent, Parent: tRoot, Owner: tRoot, Name: "Sent Items"},
+	}, ReadFolderRecords(p), "a folder without a name does not take the next name")
+
+	zeroInKey := bytes.Clone(named)
+	zeroInKey[at+1] = 0
+	got := ReadFolderRecords(zeroInKey)
+	require.Len(t, got, 1)
+	assert.Equal(t, "Budget", got[0].Name, "a zero byte before the separators")
+
+	noParent := bytes.Clone(named)
+	copy(noParent[at-18:], make([]byte, 10)) // no `e3 01` head before the parent
+	assert.Empty(t, ReadFolderRecords(noParent))
+}
+
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{0x40, 0, 0x2e, 0})
-	f.Add(folderRecord(v118Tail, tRoot, tInbox, tRoot, "Budget"))
+	f.Add(folderRecord(v118Tail, tRoot, tInbox, "Budget"))
 	f.Add(textItem(map[int]string{old.lenSubject: "s"}, nil, []string{"s"}))
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		ParseRecipients(b)
 		ParseAttachment(b)
 		ParseItemText(b, tItem, tConv)
-		readFolderRecords(b, nil)
+		ReadFolderRecords(b)
 		readRootSlots(b, tRoot)
 		filesDirs(b)
 		hxstore.ForEachFraming(b, func(hxstore.Framing) {})

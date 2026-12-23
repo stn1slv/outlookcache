@@ -44,15 +44,19 @@ func slotRef(id, owner uint64) []byte {
 // The u16 in the tail of a folder record, by Outlook version.
 const oldTail, v118Tail = 0x04d8, 0x0514
 
-func folderRecord(tail uint16, parent, id, owner uint64, name string) []byte {
+func folderRecord(tail uint16, parent, id uint64, name string) []byte {
 	return bytes.Join([][]byte{
-		recHead, u64(parent),
-		{0x0e, 0x7c, 0x0e, 0x0a, 0x01, 0x12, 0x00},
+		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, byte(tail), byte(tail >> 8), 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
+		make([]byte, 9), u64(id),
+		{2, 0, 0, 0},
+		u64(tRoot), make([]byte, 16),
+		{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0},
+		u64(id), make([]byte, 20), // the folder's own list head
+		{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0},
+		u64(parent),
+		{0x0e, 0x7c, 0x0e, 0x0a, 0x01, 0x01, 0x01, 0x01, 0x00},
 		encodeU16(name),
 		{0, 0},
-		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, byte(tail), byte(tail >> 8), 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
-		nineZ,
-		u64(id), u32(2), u64(owner), make([]byte, 16),
 	}, nil)
 }
 
@@ -63,7 +67,7 @@ func rootPayloadTail(tail uint16) []byte {
 	copy(head[861:], slotRef(tInbox, tRoot))
 	copy(head[1549:], slotRef(tSent, tRoot))
 	rest := bytes.Join([][]byte{
-		folderRecord(tail, tRoot, tInbox, tRoot, "Inbox"),
+		folderRecord(tail, tRoot, tInbox, "Inbox"),
 		encodeU16("/Users/x/Files/S0/7/EFMData/1.dat"),
 		{0, 0},
 		framing(tRoot, 0x02e0, 40, nil),

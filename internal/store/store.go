@@ -172,7 +172,7 @@ func Load(data []byte, file string) (*Store, error) {
 	ids := idSpace{}
 	var raws []rawItem
 	lists := map[uint16]map[uint64][]objVersion{typeTo: {}, typeCc: {}, typeBcc: {}, typeAttachment: {}}
-	var recs []folderRec
+	var recs []FolderRecord
 	roots := map[uint64]rootSeen{}
 	dirVotes := map[uint64]map[string]int{} // block key -> dir -> votes
 	blockKey := map[int64]uint64{}
@@ -194,7 +194,7 @@ func Load(data []byte, file string) (*Store, error) {
 			}
 			dirVotes[b.Key][d]++
 		}
-		for _, r := range readFolderRecords(b.Payload, idSpace(nil)) {
+		for _, r := range ReadFolderRecords(b.Payload) {
 			r.direct = direct
 			recs = append(recs, r)
 		}

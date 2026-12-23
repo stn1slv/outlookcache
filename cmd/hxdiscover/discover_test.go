@@ -21,38 +21,6 @@ import (
 func u64(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
 func u32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 
-// folderRecord builds a synthetic form 1 child folder record.
-func folderRecord(parent, id, owner uint64, sortKey []byte, name string) []byte {
-	return bytes.Join([][]byte{
-		{0xe3, 0x01},
-		make([]byte, 8), u64(parent), sortKey, encodeU16(name),
-		{0, 0},
-		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, 0xd8, 0x04, 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
-		make([]byte, 9),
-		u64(id), u32(2), u64(owner), make([]byte, 16),
-	}, nil)
-}
-
-func TestParseFolderRecords(t *testing.T) {
-	t.Parallel()
-	const parent, id, owner = 0x18757ba5, 0x1880955b, 0x18757ba5
-	// The sort key holds a zero byte inside, as real keys do.
-	key := []byte{0x0e, 0x7c, 0x00, 0x0a, 0x0e, 0x0a, 0x01, 0x12, 0x00}
-	p := append([]byte{1, 2, 3}, folderRecord(parent, id, owner, key, "oc-probe-folder")...)
-	recs := parseFolderRecords(p, 4096)
-	require.Len(t, recs, 1)
-	assert.Equal(t, folderRec{id: id, parent: parent, owner: owner, name: "oc-probe-folder", block: 4096}, recs[0])
-
-	v118 := bytes.Replace(p, []byte{0x05, 0x00, 0xd8, 0x04}, []byte{0x05, 0x00, 0x14, 0x05}, 1)
-	assert.Equal(t, recs, parseFolderRecords(v118, 4096), "the tail of Outlook 16.118")
-	bad := folderRecord(parent, id, owner, key, "oc-probe-folder")
-	bad[len(bad)-16-8-4-8-9-1] = 0x4c // break the 0x4d marker
-	assert.Empty(t, parseFolderRecords(bad, 0))
-	noHead := folderRecord(parent, id, owner, key, "oc-probe-folder")
-	noHead[0] = 0
-	assert.Empty(t, parseFolderRecords(noHead, 0))
-}
-
 func TestTreeNamePrintsOnlyWholeSafeNames(t *testing.T) {
 	t.Parallel()
 	r := testRedactor()
