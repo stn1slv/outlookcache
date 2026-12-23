@@ -462,3 +462,28 @@ func TestSelectMessagesKeepsTheOrderOfParallelMatches(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled, "a cancelled search returns no partial list")
 }
+
+func TestOlderFormatGivesTheSameResults(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	results := func(write func(string, time.Time) error) (List, []FolderRow, []MessageDetail) {
+		dir := t.TempDir()
+		require.NoError(t, write(dir, now))
+		s, err := Load(ctx, filepath.Join(dir, "HxStore.hxd"), quiet)
+		require.NoError(t, err)
+		l, err := s.Messages(ctx, Filter{}, options)
+		require.NoError(t, err)
+		folders, err := s.Folders(ctx, "")
+		require.NoError(t, err)
+		thread, _, err := s.Thread(ctx, "18800101", "", true, 0, "", options)
+		require.NoError(t, err)
+		return l, folders, thread
+	}
+	list, folders, thread := results(hxtest.WriteSample)
+	oldList, oldFolders, oldThread := results(hxtest.WriteSampleOlder)
+	require.Len(t, list.Messages, 3)
+	assert.Equal(t, list, oldList)
+	assert.Equal(t, folders, oldFolders)
+	assert.Equal(t, thread, oldThread)
+	assert.Equal(t, "<18800003@example.com>", list.Messages[0].MessageID, "the reply has its own ID, not the one it answers")
+}

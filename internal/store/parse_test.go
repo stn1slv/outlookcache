@@ -108,6 +108,25 @@ func TestParseAttachment(t *testing.T) {
 	assert.False(t, ok, "a name without an extension is not found")
 }
 
+func TestMessageIDOfAReply(t *testing.T) {
+	t.Parallel()
+	// The ID of the answered message comes first and has the same size; the
+	// subject has this size too.
+	const answered, own, subject = "<m1@example.com>", "<m2@example.com>", "sixteen letters."
+	require.Len(t, subject, len(answered))
+	obj := textItem(map[int]string{old.lenMessageID: own, old.lenPreview: "short preview", old.lenSubject: subject},
+		nil, []string{answered, own, "short preview", subject})
+	got, ok := ParseItemText(obj, tItem, tConv)
+	require.True(t, ok)
+	assert.Equal(t, ItemText{Class: "IPM.Note", MessageID: own, Preview: "short preview", Subject: subject}, got)
+
+	// IDs of different sizes: the length table decides.
+	obj = textItem(map[int]string{old.lenMessageID: own}, nil, []string{"<longer-id@example.com>", own})
+	got, ok = ParseItemText(obj, tItem, tConv)
+	require.True(t, ok)
+	assert.Equal(t, own, got.MessageID)
+}
+
 func TestReadFolderRecords(t *testing.T) {
 	t.Parallel()
 	for name, tail := range map[string]uint16{"older": oldTail, "16.118": v118Tail} {

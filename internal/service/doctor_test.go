@@ -26,7 +26,7 @@ func TestDoctorReportsCountsWithoutMailContent(t *testing.T) {
 	assert.Equal(t, "1.2.3", r.Version)
 	assert.Empty(t, r.Problems)
 	assert.Equal(t, "0x69", r.Store.FormatVersion)
-	assert.Equal(t, 4, r.Items.Layouts["16.115"])
+	assert.Equal(t, 4, r.Items.Layouts["16.118"])
 	assert.Equal(t, 4, r.Messages.Total)
 	assert.Equal(t, 2, r.Messages.Unread)
 	assert.Equal(t, map[string]int{"inline": 1, "efmdata": 1, "none": 2}, r.Messages.BodyKinds)
@@ -65,7 +65,7 @@ func TestDoctorReportsAStoreItCannotRead(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(out), dir, "no path in the report")
 		if path == newer {
-			assert.Equal(t, 3, r.Items.Layouts["16.115"], "the layouts are checked for an unsupported version too")
+			assert.Equal(t, 3, r.Items.Layouts["16.118"], "the layouts are checked for an unsupported version too")
 		}
 	}
 }
