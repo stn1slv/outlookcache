@@ -18,6 +18,12 @@ brew install --cask stn1slv/tap/outlookcache
 
 Binaries for macOS (Apple silicon and Intel) are on the [releases page](https://github.com/stn1slv/outlookcache/releases). The binaries are not signed. The Homebrew cask removes the macOS quarantine flag after install, so macOS does not block the binary. If macOS blocks a binary you downloaded yourself, run `xattr -d com.apple.quarantine outlookcache`.
 
+Releases after 0.1.5 have a signed attestation: proof that GitHub Actions built the files from this repository. To check an installed copy, you need the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify "$(which outlookcache)" --repo stn1slv/outlookcache
+```
+
 With Go 1.27.5 or later:
 
 ```bash
@@ -155,6 +161,7 @@ The tool is read-only and makes no network calls. It never changes, locks, moves
 ```bash
 make setup        # download dependencies
 make test         # unit tests with the race detector
+make fuzz         # every fuzz test for 30 seconds each
 make lint         # golangci-lint and gofumpt
 make format       # format the code
 make build        # build bin/outlookcache

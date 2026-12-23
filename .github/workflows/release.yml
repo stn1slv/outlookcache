@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write # Sign the attestation
+  attestations: write # Store the attestation
 
 jobs:
   goreleaser:
@@ -49,3 +51,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Used to push the cask to stn1slv/homebrew-tap
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+
+      # Signed proof that this workflow built the files from this commit.
+      # The binaries are listed too, so an installed copy can be checked.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*_checksums.txt
+            dist/outlookcache_darwin_*/outlookcache

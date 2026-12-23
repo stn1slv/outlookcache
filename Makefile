@@ -1,8 +1,9 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 CMD := outlookcache
 BIN := bin/$(CMD)
+FUZZTIME ?= 30s
 
-.PHONY: setup test lint format build run clean upgrade-deps vulncheck nonet notices
+.PHONY: setup test lint format build run clean upgrade-deps vulncheck nonet notices fuzz
 
 setup: ## Download dependencies and tools
 	go mod download
@@ -13,6 +14,9 @@ upgrade-deps: ## Update dependencies and pinned tools
 
 test: ## Run the unit tests
 	go test -race ./...
+
+fuzz: ## Run every fuzz test, for example: make fuzz FUZZTIME=5m
+	./scripts/fuzz.sh $(FUZZTIME)
 
 lint: ## Run the linters and check formatting
 	go tool golangci-lint run ./...
