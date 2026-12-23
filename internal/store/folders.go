@@ -8,7 +8,7 @@ import (
 
 var (
 	recHead = []byte{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0}
-	recTail = []byte{0x05, 0x00, 0xd8, 0x04}
+	recRef  = []byte{0, 0, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0} // before the folder ID
 	nineZ   = make([]byte, 9)
 )
 
@@ -20,21 +20,23 @@ type folderRec struct {
 
 // readFolderRecords finds child folder records (form 1) in one payload: `e3
 // 01` + 8 zero bytes, parent ID, a Windows sort key, the name as UTF-16LE
-// ending with 0x0000, then `01`, 4 bytes, `05 00 d8 04`, 4 bytes,
-// `00 00 4d`, 9 zero bytes, folder ID, u32 2, owner (account root). The name
-// start is found by walking back from its terminator while the UTF-16 unit
-// is >= 0x20; the unit before the name must be a non-zero byte and 0x00.
+// ending with 0x0000, then `01`, 4 bytes, `05 00`, a u16, 4 bytes,
+// `00 00 4d`, 9 zero bytes, folder ID, u32 2, owner (account root). The u16
+// changes with the Outlook version (0x04d8 on 16.115.1, 0x0514 on 16.118),
+// so it is not checked. The name start is found by walking back from its
+// terminator while the UTF-16 unit is >= 0x20; the unit before the name must
+// be a non-zero byte and 0x00.
 func readFolderRecords(p []byte, ids idSpace) []folderRec {
 	var out []folderRec
 	for off := 0; ; {
-		k := bytes.Index(p[off:], recTail)
+		k := bytes.Index(p[off:], recRef)
 		if k < 0 {
 			return out
 		}
-		t := off + k - 5
+		t := off + k - 13
 		off += k + 1
-		if t < 4 || t+45 > len(p) || p[t] != 0x01 || p[t+13] != 0 || p[t+14] != 0 || p[t+15] != 0x4d ||
-			!bytes.Equal(p[t+16:t+25], nineZ) || p[t-1] != 0 || p[t-2] != 0 || binary.LittleEndian.Uint32(p[t+33:]) != 2 {
+		if t < 4 || t+45 > len(p) || p[t] != 0x01 || p[t+5] != 0x05 || p[t+6] != 0 ||
+			p[t-1] != 0 || p[t-2] != 0 || binary.LittleEndian.Uint32(p[t+33:]) != 2 {
 			continue
 		}
 		id := binary.LittleEndian.Uint64(p[t+25:])

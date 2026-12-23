@@ -43,6 +43,8 @@ func TestParseFolderRecords(t *testing.T) {
 	require.Len(t, recs, 1)
 	assert.Equal(t, folderRec{id: id, parent: parent, owner: owner, name: "oc-probe-folder", block: 4096}, recs[0])
 
+	v118 := bytes.Replace(p, []byte{0x05, 0x00, 0xd8, 0x04}, []byte{0x05, 0x00, 0x14, 0x05}, 1)
+	assert.Equal(t, recs, parseFolderRecords(v118, 4096), "the tail of Outlook 16.118")
 	bad := folderRecord(parent, id, owner, key, "oc-probe-folder")
 	bad[len(bad)-16-8-4-8-9-1] = 0x4c // break the 0x4d marker
 	assert.Empty(t, parseFolderRecords(bad, 0))

@@ -122,6 +122,7 @@ The CLI shows the other values in the summary line on stderr. The MCP server ret
 | Damaged sections | `N damaged section(s)` | `damaged_sections` | Blocks in the index that fail their checksum. In MCP this is a list with the `file`, `offset`, `length`, `reason` and `block_type` of each block. |
 | Unindexed damaged blocks | only in the `-v` log | `unindexed_damaged` | Failing blocks without an index entry. Most are old copies. |
 | Undecoded blocks | `N undecoded block(s)` | `undecoded_blocks` | Blocks in a format the reader does not know yet. They may hold recent changes. |
+| Unknown folders | `N message(s) in unknown folders` (only when not zero) | `unknown_folder` | Messages in the store whose folder could not be read. They have no folder name and no account, so `--account` leaves them out. |
 | Unreadable bodies | `N body(ies) could not be searched` (`search --body`) | `unreadable_bodies` | Bodies that could not be read, for example because an EFMData file is missing. `read` and `thread` show the reason in `body.error`. |
 
 In MCP, `partial` is `true` when any of these values except `unconfirmed` is not zero, or when the block index cannot be read. The result may then be incomplete. On a real store, `undecoded_blocks` is usually not zero, so `partial` is usually `true`, and an empty result does not prove that no matching message exists.

@@ -178,6 +178,9 @@ func writeJSON(g *globals, snap *service.Snapshot, sum summary, out any) error {
 		line += " (limit reached, more exist)"
 	}
 	line += fmt.Sprintf(", %d record(s) skipped, %d damaged section(s), %d undecoded block(s)", snap.Skipped(), snap.Damaged(), snap.Undecoded())
+	if n := snap.UnknownFolder(); n > 0 {
+		line += fmt.Sprintf(", %d message(s) in unknown folders", n)
+	}
 	if sum.withUnconf {
 		line += fmt.Sprintf(", %d unconfirmed", sum.unconfirmed)
 	}

@@ -80,8 +80,12 @@ type Stats struct {
 	// SkippedRecords counts items that have no copy with a known folder or
 	// whose chosen copy has no readable string run.
 	SkippedRecords int `json:"skipped_records"`
-	Unconfirmed    int `json:"unconfirmed"`
-	Ambiguous      int `json:"ambiguous"`
+	// UnknownFolder counts messages whose folder has no readable record, so
+	// their folder name and account are not known. An account filter leaves
+	// them out.
+	UnknownFolder int `json:"unknown_folder"`
+	Unconfirmed   int `json:"unconfirmed"`
+	Ambiguous     int `json:"ambiguous"`
 	// IndexUnreadable is true when the block index has an unexpected
 	// layout; every message is then unconfirmed.
 	IndexUnreadable bool `json:"index_unreadable,omitempty"`
@@ -388,6 +392,9 @@ func Load(data []byte, file string) (*Store, error) {
 					m.Attachments = append(m.Attachments, a)
 				}
 			}
+		}
+		if m.AccountID == "" {
+			s.Stats.UnknownFolder++
 		}
 		if !m.Confirmed {
 			s.Stats.Unconfirmed++

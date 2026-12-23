@@ -41,24 +41,29 @@ func slotRef(id, owner uint64) []byte {
 	return bytes.Join([][]byte{{0x4d, 0}, make([]byte, 8), u64(id), u32(2), u64(owner), u64(id), u64(owner)}, nil)
 }
 
-func folderRecord(parent, id, owner uint64, name string) []byte {
+// The u16 in the tail of a folder record, by Outlook version.
+const oldTail, v118Tail = 0x04d8, 0x0514
+
+func folderRecord(tail uint16, parent, id, owner uint64, name string) []byte {
 	return bytes.Join([][]byte{
 		recHead, u64(parent),
 		{0x0e, 0x7c, 0x0e, 0x0a, 0x01, 0x12, 0x00},
 		encodeU16(name),
 		{0, 0},
-		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, 0xd8, 0x04, 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
+		{0x01, 0x8c, 0x05, 0, 0, 0x05, 0x00, byte(tail), byte(tail >> 8), 0x8c, 0x05, 0, 0, 0, 0, 0x4d},
 		nineZ,
 		u64(id), u32(2), u64(owner), make([]byte, 16),
 	}, nil)
 }
 
-func rootPayload() []byte {
+func rootPayload() []byte { return rootPayloadTail(oldTail) }
+
+func rootPayloadTail(tail uint16) []byte {
 	head := make([]byte, 2048)
 	copy(head[861:], slotRef(tInbox, tRoot))
 	copy(head[1549:], slotRef(tSent, tRoot))
 	rest := bytes.Join([][]byte{
-		folderRecord(tRoot, tInbox, tRoot, "Inbox"),
+		folderRecord(tail, tRoot, tInbox, tRoot, "Inbox"),
 		encodeU16("/Users/x/Files/S0/7/EFMData/1.dat"),
 		{0, 0},
 		framing(tRoot, 0x02e0, 40, nil),
@@ -121,9 +126,13 @@ func TestLoadSyntheticStore(t *testing.T) {
 	for name, l := range map[string]*itemLayout{"older": old, "16.118": v118} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			tail := uint16(oldTail)
+			if l == v118 {
+				tail = v118Tail
+			}
 			sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 			data := hxtest.FileWithIndex([][]byte{
-				hxtest.Block(8, tRoot, rootPayload()),
+				hxtest.Block(8, tRoot, rootPayloadTail(tail)),
 				hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
 				hxtest.Block(8, tSent, framing(tSent, 0x1e3, 40, nil)),
 				hxtest.Block(8, tItem, itemPayload(l, sent, true)),
@@ -168,8 +177,25 @@ func TestLoadSyntheticStore(t *testing.T) {
 			assert.False(t, m.Confirmed, "the item block has no direct slot")
 			assert.Equal(t, 1, s.Stats.Unconfirmed)
 			assert.Empty(t, s.Stats.Damage)
+			assert.Zero(t, s.Stats.UnknownFolder)
 		})
 	}
+}
+
+func TestLoadCountsMessagesInUnknownFolders(t *testing.T) {
+	t.Parallel()
+	item := itemPayload(v118, time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), true)
+	copy(item[v118.folder:], u64(tParent)) // a known object without a folder record
+	s, err := Load(hxtest.FileWithIndex([][]byte{
+		hxtest.Block(8, tRoot, rootPayloadTail(v118Tail)),
+		hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+		hxtest.Block(8, tItem, item),
+	}, []bool{true, true, true}), "t.hxd")
+	require.NoError(t, err)
+	require.Len(t, s.Messages, 1, "the message is still listed")
+	assert.Empty(t, s.Messages[0].AccountID)
+	assert.Equal(t, 1, s.Stats.UnknownFolder)
+	assert.Zero(t, s.Stats.SkippedRecords)
 }
 
 // blockAt returns the file offset of the n-th valid block.

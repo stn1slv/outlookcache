@@ -110,16 +110,21 @@ func TestParseAttachment(t *testing.T) {
 
 func TestReadFolderRecords(t *testing.T) {
 	t.Parallel()
-	p := bytes.Join([][]byte{make([]byte, 10), folderRecord(tRoot, tInbox, tRoot, "Budget"), make([]byte, 10)}, nil)
-	got := readFolderRecords(p, nil)
-	require.Len(t, got, 1)
-	assert.Equal(t, folderRec{id: tInbox, parent: tRoot, owner: tRoot, name: "Budget"}, got[0])
-	assert.Empty(t, readFolderRecords(p, idSpace{tRoot: true}), "folder ID not in the store")
+	for name, tail := range map[string]uint16{"older": oldTail, "16.118": v118Tail} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := bytes.Join([][]byte{make([]byte, 10), folderRecord(tail, tRoot, tInbox, tRoot, "Budget"), make([]byte, 10)}, nil)
+			got := readFolderRecords(p, nil)
+			require.Len(t, got, 1)
+			assert.Equal(t, folderRec{id: tInbox, parent: tRoot, owner: tRoot, name: "Budget"}, got[0])
+			assert.Empty(t, readFolderRecords(p, idSpace{tRoot: true}), "folder ID not in the store")
+		})
+	}
 }
 
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{0x40, 0, 0x2e, 0})
-	f.Add(folderRecord(tRoot, tInbox, tRoot, "Budget"))
+	f.Add(folderRecord(v118Tail, tRoot, tInbox, tRoot, "Budget"))
 	f.Add(textItem(map[int]string{old.lenSubject: "s"}, nil, []string{"s"}))
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		ParseRecipients(b)
