@@ -47,16 +47,21 @@ type StoreReport struct {
 
 // MessageReport counts messages and the fields that could not be read.
 type MessageReport struct {
-	Total           int            `json:"total"`
-	Skipped         int            `json:"skipped"`
-	Unconfirmed     int            `json:"unconfirmed"`
-	Ambiguous       int            `json:"ambiguous"`
-	UnknownFolder   int            `json:"unknown_folder"`
-	Unread          int            `json:"unread"`
-	WithoutSubject  int            `json:"without_subject"`
-	WithoutSender   int            `json:"without_sender"`
-	WithoutReceived int            `json:"without_received"`
-	WithoutSent     int            `json:"without_sent"`
+	Total           int `json:"total"`
+	Skipped         int `json:"skipped"`
+	Unconfirmed     int `json:"unconfirmed"`
+	Ambiguous       int `json:"ambiguous"`
+	UnknownFolder   int `json:"unknown_folder"`
+	Unread          int `json:"unread"`
+	WithoutSubject  int `json:"without_subject"`
+	WithoutSender   int `json:"without_sender"`
+	WithoutReceived int `json:"without_received"`
+	WithoutSent     int `json:"without_sent"`
+	// SubjectIsID counts subjects that look like a Message-ID.
+	SubjectIsID int `json:"subject_is_id"`
+	// SharedMessageID counts messages whose Message-ID also belongs to a
+	// message with another sent time. Copies of one message do not count.
+	SharedMessageID int            `json:"shared_message_id"`
 	BodyKinds       map[string]int `json:"body_kinds"`
 }
 
@@ -137,15 +142,30 @@ func (r *Report) count(snap *Snapshot) {
 		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{},
 	}
 	hasMail := map[string]bool{}
+	sent := map[string]map[time.Time]int{} // Message-ID -> sent time -> messages
 	for _, msg := range snap.Store.Messages {
 		hasMail[msg.FolderID] = true
 		m.BodyKinds[msg.BodyKind]++
+		if msg.MessageID != "" && msg.Sent != nil {
+			if sent[msg.MessageID] == nil {
+				sent[msg.MessageID] = map[time.Time]int{}
+			}
+			sent[msg.MessageID][*msg.Sent]++
+		}
 		for n, missing := range map[*int]bool{
 			&m.Unread: !msg.Read, &m.WithoutSubject: msg.Subject == "", &m.WithoutSender: msg.From == nil,
 			&m.WithoutReceived: msg.Received == nil, &m.WithoutSent: msg.Sent == nil,
+			&m.SubjectIsID: store.IsMessageID(msg.Subject),
 		} {
 			if missing {
 				*n++
+			}
+		}
+	}
+	for _, times := range sent {
+		if len(times) > 1 {
+			for _, n := range times {
+				m.SharedMessageID += n
 			}
 		}
 	}
@@ -191,6 +211,12 @@ func (r *Report) findProblems() {
 		if many(c.n) {
 			r.problem("%d %s", c.n, c.what)
 		}
+	}
+	if m.SubjectIsID > 0 {
+		r.problem("%d message(s) have a message ID as the subject", m.SubjectIsID)
+	}
+	if m.SharedMessageID*100 > m.Total { // a few can be real
+		r.problem("%d message(s) share a message ID with another message", m.SharedMessageID)
 	}
 	if m.UnknownFolder > 0 {
 		r.problem("%d message(s) are in unknown folders", m.UnknownFolder)
