@@ -1,0 +1,251 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/stn1slv/outlookcache/internal/hxstore"
+	"github.com/stn1slv/outlookcache/internal/snapshot"
+	"github.com/stn1slv/outlookcache/internal/store"
+)
+
+// Report is the result of Doctor. People paste it into public issues, so it
+// holds only counts, versions and fixed words: no mail content, names,
+// addresses, IDs or paths.
+type Report struct {
+	Version  string           `json:"outlookcache"`
+	Outlook  string           `json:"outlook"`
+	MacOS    string           `json:"macos"`
+	Arch     string           `json:"arch"`
+	Problems []string         `json:"problems"`
+	Store    StoreReport      `json:"store"`
+	Items    *store.Diagnosis `json:"items,omitempty"`
+	Messages *MessageReport   `json:"messages,omitempty"`
+	Folders  *FolderReport    `json:"folders,omitempty"`
+	Accounts *AccountReport   `json:"accounts,omitempty"`
+}
+
+// StoreReport describes the store file and its blocks.
+type StoreReport struct {
+	// Error is a fixed word for the reason why the store could not be read.
+	Error            string `json:"error,omitempty"`
+	Size             int    `json:"size"`
+	FormatVersion    string `json:"format_version,omitempty"`
+	ValidBlocks      int    `json:"valid_blocks"`
+	UndecodedBlocks  int    `json:"undecoded_blocks"`
+	DamagedSections  int    `json:"damaged_sections"`
+	UnindexedDamaged int    `json:"unindexed_damaged"`
+	IndexUnreadable  bool   `json:"index_unreadable"`
+	IndexAreasDiffer int    `json:"index_areas_differ"`
+}
+
+// MessageReport counts messages and the fields that could not be read.
+type MessageReport struct {
+	Total           int            `json:"total"`
+	Skipped         int            `json:"skipped"`
+	Unconfirmed     int            `json:"unconfirmed"`
+	Ambiguous       int            `json:"ambiguous"`
+	UnknownFolder   int            `json:"unknown_folder"`
+	Unread          int            `json:"unread"`
+	WithoutSubject  int            `json:"without_subject"`
+	WithoutSender   int            `json:"without_sender"`
+	WithoutReceived int            `json:"without_received"`
+	WithoutSent     int            `json:"without_sent"`
+	BodyKinds       map[string]int `json:"body_kinds"`
+}
+
+// FolderReport counts folders.
+type FolderReport struct {
+	Total       int `json:"total"`
+	WithoutName int `json:"without_name"`
+	// UnnamedWithMail counts the folders without a name that hold messages.
+	UnnamedWithMail int `json:"unnamed_with_messages"`
+}
+
+// AccountReport counts accounts.
+type AccountReport struct {
+	Total          int `json:"total"`
+	WithoutAddress int `json:"without_address"`
+}
+
+const unknown = "unknown"
+
+// Doctor checks how well this version reads the store at path (the default
+// profile when path is ""). The report is always filled as far as the store
+// could be read. err says why it is not complete; like the report, it holds
+// no path.
+func Doctor(ctx context.Context, path, version string, logger *slog.Logger) (Report, error) {
+	r := Report{
+		Version:  version,
+		Outlook:  plistValue(ctx, "/Applications/Microsoft Outlook.app/Contents/Info.plist", "CFBundleVersion"),
+		MacOS:    plistValue(ctx, "/System/Library/CoreServices/SystemVersion.plist", "ProductVersion"),
+		Arch:     runtime.GOARCH,
+		Problems: []string{},
+	}
+	err := r.examine(ctx, path, logger)
+	if err != nil {
+		r.Store.Error, err = publicError(err)
+		r.problem("the store could not be read (%s)", r.Store.Error)
+	}
+	return r, err
+}
+
+func (r *Report) problem(format string, args ...any) {
+	r.Problems = append(r.Problems, fmt.Sprintf(format, args...))
+}
+
+func (r *Report) examine(ctx context.Context, path string, logger *slog.Logger) error {
+	path, data, err := readStore(ctx, path)
+	if err != nil {
+		return err
+	}
+	r.Store.Size = len(data)
+	h, err := hxstore.ParseHeader(data)
+	if err != nil {
+		return err
+	}
+	r.Store.FormatVersion = fmt.Sprintf("0x%02x", h.Version)
+	d, err := store.Diagnose(data)
+	if err != nil {
+		return err
+	}
+	r.Items = &d
+	snap, err := decode(data, path, logger)
+	if err != nil {
+		return err
+	}
+	r.count(snap)
+	r.findProblems()
+	return nil
+}
+
+// count fills the report from a decoded store.
+func (r *Report) count(snap *Snapshot) {
+	st := snap.Store.Stats
+	r.Store.ValidBlocks, r.Store.UndecodedBlocks = st.ValidBlocks, st.UndecodedBlocks
+	r.Store.DamagedSections, r.Store.UnindexedDamaged = len(st.Damage), st.UnindexedDamaged
+	r.Store.IndexUnreadable, r.Store.IndexAreasDiffer = st.IndexUnreadable, st.IndexAreasDiffer
+
+	m := &MessageReport{
+		Total: len(snap.Store.Messages), Skipped: st.SkippedRecords, Unconfirmed: st.Unconfirmed,
+		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{},
+	}
+	hasMail := map[string]bool{}
+	for _, msg := range snap.Store.Messages {
+		hasMail[msg.FolderID] = true
+		m.BodyKinds[msg.BodyKind]++
+		for n, missing := range map[*int]bool{
+			&m.Unread: !msg.Read, &m.WithoutSubject: msg.Subject == "", &m.WithoutSender: msg.From == nil,
+			&m.WithoutReceived: msg.Received == nil, &m.WithoutSent: msg.Sent == nil,
+		} {
+			if missing {
+				*n++
+			}
+		}
+	}
+	f := &FolderReport{Total: len(snap.Store.Folders)}
+	for _, folder := range snap.Store.Folders {
+		if folder.Name != "" {
+			continue
+		}
+		f.WithoutName++
+		if hasMail[folder.ID] {
+			f.UnnamedWithMail++
+		}
+	}
+	a := &AccountReport{Total: len(snap.Store.Accounts)}
+	for _, account := range snap.Store.Accounts {
+		if account.Address == "" {
+			a.WithoutAddress++
+		}
+	}
+	r.Messages, r.Folders, r.Accounts = m, f, a
+}
+
+// findProblems lists the counts that point at a layout this version does
+// not know. A few unreadable records are normal, so most counts matter only
+// when they are more than 5% of the messages.
+func (r *Report) findProblems() {
+	m := r.Messages
+	many := func(n int) bool { return n*20 > m.Total+m.Skipped }
+	if m.Total == 0 {
+		r.problem("no message could be read")
+	}
+	for _, c := range []struct {
+		n    int
+		what string
+	}{
+		{m.Skipped, "message(s) could not be decoded"},
+		{m.WithoutSubject, "message(s) have no subject"},
+		{m.WithoutSender, "message(s) have no sender"},
+		{m.WithoutReceived, "message(s) have no received time"},
+		{m.WithoutSent, "message(s) have no sent time"},
+		{m.BodyKinds[store.BodyUnparsed], "message(s) have a body in an unknown layout"},
+	} {
+		if many(c.n) {
+			r.problem("%d %s", c.n, c.what)
+		}
+	}
+	if m.UnknownFolder > 0 {
+		r.problem("%d message(s) are in unknown folders", m.UnknownFolder)
+	}
+	if n := r.Folders.UnnamedWithMail; n > 0 {
+		r.problem("%d folder(s) with messages have no name", n)
+	}
+	if r.Accounts.Total == 0 {
+		r.problem("no account was found")
+	}
+	if n := r.Store.DamagedSections; n > 0 {
+		r.problem("%d damaged section(s)", n)
+	}
+	if r.Store.IndexUnreadable {
+		r.problem("the block index could not be read")
+	}
+}
+
+// errDoctor stands for every error without a fixed word.
+var errDoctor = errors.New("the store could not be read")
+
+// publicError maps an error to a fixed word and an error with a fixed text,
+// because the texts of other errors can hold paths and profile names.
+func publicError(err error) (string, error) {
+	for _, e := range []struct {
+		err  error
+		word string
+	}{
+		{ErrStoreMissing, "store_missing"},
+		{ErrManyProfiles, "several_profiles"},
+		{ErrStoreAccess, "no_access"},
+		{snapshot.ErrUnstable, "store_kept_changing"},
+		{hxstore.ErrNotHxStore, "not_an_hxstore_file"},
+		{store.ErrUnsupportedVersion, "unsupported_format_version"},
+		{context.Canceled, "cancelled"},
+	} {
+		if errors.Is(err, e.err) {
+			if e.err == ErrStoreAccess { //nolint:errorlint // compares the table entry
+				return e.word, fmt.Errorf("%w: %s", e.err, accessHint)
+			}
+			return e.word, e.err
+		}
+	}
+	return "other", errDoctor
+}
+
+// plistValue reads one value of a property list with plutil, which is part
+// of macOS, because Outlook ships a binary list. It returns "unknown" when
+// the file or the value cannot be read.
+func plistValue(ctx context.Context, path, key string) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", path).Output() //nolint:gosec // fixed program and paths
+	if v := strings.TrimSpace(string(out)); err == nil && v != "" {
+		return v
+	}
+	return unknown
+}

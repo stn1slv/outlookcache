@@ -129,6 +129,7 @@ func NewRootCommand(version string, stdout, stderr io.Writer) *cobra.Command {
 		readCommand(g),
 		threadCommand(g),
 		mcpCommand(g, version),
+		doctorCommand(g, version),
 	)
 	return root
 }
@@ -365,6 +366,30 @@ func threadCommand(g *globals) *cobra.Command {
 	cmd.Flags().BoolVar(&quoted, "quoted", false, "keep quoted and forwarded text")
 	cmd.Flags().IntVar(&limit, "limit", 20, limitHelp+" (the newest messages are kept)")
 	return cmd
+}
+
+func doctorCommand(g *globals, version string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check how well this version reads the store, for a bug report",
+		Long: "Check how well this version reads the store and print a report for a bug report.\n" +
+			"The report holds only counts and versions: no mail content, names, addresses, IDs or paths.\n" +
+			"It covers the whole store, so it does not accept --account.",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if g.account != "" {
+				return fmt.Errorf("%w: doctor checks the whole store and does not accept --account", ErrInvalidFlag)
+			}
+			r, err := service.Doctor(g.ctx, g.storePath(), version, g.logger())
+			if werr := encodeJSON(g.stdout, r); werr != nil || err != nil {
+				return errors.Join(err, werr)
+			}
+			if _, err := fmt.Fprintf(g.stderr, "# %d problem(s) found\n", len(r.Problems)); err != nil {
+				return fmt.Errorf("write summary: %w", err)
+			}
+			return nil
+		},
+	}
 }
 
 func mcpCommand(g *globals, version string) *cobra.Command {

@@ -51,6 +51,25 @@ func TestSummaryCountsUnknownFolders(t *testing.T) {
 	assert.Equal(t, "# 0 result(s), "+stats+", 3 message(s) in unknown folders\n", errOut.String())
 }
 
+func TestDoctor(t *testing.T) {
+	t.Parallel()
+	path := sampleStore(t)
+	stdout, stderr, err := runCLI(t, "doctor", "--store", path)
+	require.NoError(t, err)
+	assert.Equal(t, "# 0 problem(s) found\n", stderr)
+	var r service.Report
+	require.NoError(t, json.Unmarshal([]byte(stdout), &r))
+	assert.Equal(t, "test", r.Version)
+	assert.Equal(t, 3, r.Messages.Total)
+
+	stdout, _, err = runCLI(t, "doctor", "--store", path+".missing")
+	require.EqualError(t, err, service.ErrStoreMissing.Error(), "the error has no path")
+	assert.Contains(t, stdout, `"error": "store_missing"`, "the report is printed when the store cannot be read")
+
+	_, _, err = runCLI(t, "doctor", "--store", path, "--account", "x")
+	require.ErrorIs(t, err, ErrInvalidFlag)
+}
+
 func TestListCommands(t *testing.T) {
 	t.Parallel()
 	store := sampleStore(t)
