@@ -11,9 +11,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stn1slv/outlookcache/internal/body"
@@ -428,12 +431,38 @@ func newer(a, b store.Message) bool {
 }
 
 // matcher decides whether a message matches; unreadable is true when the
-// message could not be checked.
+// message could not be checked. It must be safe for concurrent use.
 type matcher func(store.Message) (ok, unreadable bool)
 
+// batchPerWorker is the number of messages per goroutine in one batch of
+// selectMessages. Small batches wait too often for their slowest message.
+const batchPerWorker = 32
+
+// verdict is the result of a matcher for one message.
+type verdict struct{ ok, unreadable bool }
+
+// matchAll runs match for every message on up to workers goroutines and
+// returns the results in the order of ms. After ctx ends, the rest of the
+// messages is skipped.
+func matchAll(ctx context.Context, ms []store.Message, match matcher, workers int) []verdict {
+	out := make([]verdict, len(ms))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(workers, len(ms)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(ms) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				out[i].ok, out[i].unreadable = match(ms[i])
+			}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
 // selectMessages applies the filter, sorts newest first and then runs
-// match in that order until the limit is reached, so a costly match runs
-// only as often as needed.
+// match in that order until the limit is reached. match runs in parallel on
+// one batch of messages at a time, so with a limit a costly match runs for
+// at most one batch more than needed.
 func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, match matcher) (List, error) {
 	if err := f.validate(); err != nil {
 		return List{}, err
@@ -477,16 +506,25 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 	}
 	sort.Slice(candidates, func(i, j int) bool { return newer(candidates[i], candidates[j]) })
 	out := List{Messages: []MessageRow{}}
-	for _, m := range candidates {
-		if err := ctx.Err(); err != nil {
+	workers := runtime.GOMAXPROCS(0)
+	batch := workers * batchPerWorker
+	if f.Limit == 0 {
+		batch = max(1, len(candidates)) // every message is needed
+	}
+	var verdicts []verdict
+	for i, m := range candidates {
+		if match != nil && i%batch == 0 {
+			verdicts = matchAll(ctx, candidates[i:min(i+batch, len(candidates))], match, workers)
+		}
+		if err := ctx.Err(); err != nil { // the verdicts of this batch can be incomplete
 			return List{}, err
 		}
 		if match != nil {
-			ok, unreadable := match(m)
-			if unreadable {
+			v := verdicts[i%batch]
+			if v.unreadable {
 				out.UnreadableBodies++
 			}
-			if !ok {
+			if !v.ok {
 				continue
 			}
 		}
