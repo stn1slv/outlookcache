@@ -236,6 +236,7 @@ func TestPartialCountsEveryGap(t *testing.T) {
 		"damaged sections": {Damage: []hxstore.Damage{{Offset: 1}}},
 		"unindexed damage": {UnindexedDamaged: 1},
 		"undecoded blocks": {UndecodedBlocks: 1},
+		"unknown folder":   {UnknownFolder: 1},
 		"index unreadable": {IndexUnreadable: true},
 	} {
 		snap := &service.Snapshot{Store: &store.Store{Stats: st}}

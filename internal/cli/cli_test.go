@@ -16,6 +16,7 @@ import (
 
 	"github.com/stn1slv/outlookcache/internal/hxtest"
 	"github.com/stn1slv/outlookcache/internal/service"
+	"github.com/stn1slv/outlookcache/internal/store"
 )
 
 func sampleStore(t *testing.T) string {
@@ -41,6 +42,14 @@ func runCLIWithInput(t *testing.T, stdin string, args ...string) (stdout, stderr
 }
 
 const stats = "0 record(s) skipped, 0 damaged section(s), 0 undecoded block(s)"
+
+func TestSummaryCountsUnknownFolders(t *testing.T) {
+	t.Parallel()
+	var out, errOut bytes.Buffer
+	snap := &service.Snapshot{Store: &store.Store{Stats: store.Stats{UnknownFolder: 3}}}
+	require.NoError(t, writeJSON(&globals{stdout: &out, stderr: &errOut}, snap, summary{}, []int{}))
+	assert.Equal(t, "# 0 result(s), "+stats+", 3 message(s) in unknown folders\n", errOut.String())
+}
 
 func TestListCommands(t *testing.T) {
 	t.Parallel()

@@ -167,7 +167,7 @@ func Load(ctx context.Context, path string, logger *slog.Logger) (*Snapshot, err
 	st := s.Stats
 	logger.Debug("store loaded", "messages", len(s.Messages), "folders", len(s.Folders), "accounts", len(s.Accounts),
 		"skipped_records", st.SkippedRecords, "damaged_sections", len(st.Damage), "unindexed_damaged", st.UnindexedDamaged,
-		"undecoded_blocks", st.UndecodedBlocks, "unconfirmed", st.Unconfirmed, "ambiguous", st.Ambiguous,
+		"undecoded_blocks", st.UndecodedBlocks, "unknown_folder", st.UnknownFolder, "unconfirmed", st.Unconfirmed, "ambiguous", st.Ambiguous,
 		"index_unreadable", st.IndexUnreadable, "index_areas_differ", st.IndexAreasDiffer)
 	if len(s.Messages) == 0 && st.SkippedRecords > 0 {
 		logger.Warn("no message could be decoded; this Outlook version may store messages in a layout that outlookcache does not know yet",
@@ -220,6 +220,10 @@ func (s *Snapshot) Damaged() int { return len(s.Store.Stats.Damage) }
 // Undecoded is the number of blocks in a format the reader cannot read
 // (type 16, see docs/STORAGE.md).
 func (s *Snapshot) Undecoded() int { return s.Store.Stats.UndecodedBlocks }
+
+// UnknownFolder is the number of messages in the store whose folder and
+// account are not known; an account filter leaves them out.
+func (s *Snapshot) UnknownFolder() int { return s.Store.Stats.UnknownFolder }
 
 // MessageRow is a message with the name and role of its folder.
 type MessageRow struct {

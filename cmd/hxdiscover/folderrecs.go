@@ -21,17 +21,16 @@ type folderRec struct {
 
 var (
 	recHead = []byte{0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0}
-	recTail = []byte{0x05, 0x00, 0xd8, 0x04}
-	nineZ   = make([]byte, 9)
+	recRef  = []byte{0, 0, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0} // before the folder ID
 )
 
 // parseFolderRecords finds child folder records (form 1, UNVERIFIED layout
 // from probes) in one payload. A record is: `e3 01` + 8 zero bytes, parent
 // ID (u64), a Windows sort key that ends with one 0x00 byte, the name as
-// UTF-16LE ending with 0x0000, then the tail `01`, 4 bytes, `05 00 d8 04`,
-// 4 bytes, `00 00 4d`, 9 zero bytes, folder ID, u32 2, owner (account
-// root). The parser anchors on the tail. The sort key can contain zero
-// bytes, so the name start is found by walking back from the terminator
+// UTF-16LE ending with 0x0000, then the tail `01`, 4 bytes, `05 00`, a
+// u16 that changes with the Outlook version, 4 bytes, `00 00 4d`, 9 zero
+// bytes, folder ID, u32 2, owner (account root). The parser anchors on the
+// tail. The sort key can contain zero bytes, so the name start is found by walking back from the terminator
 // while the UTF-16 unit is >= 0x20; the unit before the name (last sort-key
 // byte and 0x00) is below 0x20 in every record seen. A sort key that ended
 // with a byte >= 0x20 would add one character to the name (UNVERIFIED
@@ -39,14 +38,14 @@ var (
 func parseFolderRecords(p []byte, block int64) []folderRec {
 	var out []folderRec
 	for off := 0; ; {
-		k := bytes.Index(p[off:], recTail)
+		k := bytes.Index(p[off:], recRef)
 		if k < 0 {
 			return out
 		}
-		t := off + k - 5 // start of the tail
+		t := off + k - 13 // start of the tail
 		off += k + 1
-		if t < 4 || t+45 > len(p) || p[t] != 0x01 || p[t+13] != 0 || p[t+14] != 0 || p[t+15] != 0x4d ||
-			!bytes.Equal(p[t+16:t+25], nineZ) || p[t-1] != 0 || p[t-2] != 0 || binary.LittleEndian.Uint32(p[t+33:]) != 2 {
+		if t < 4 || t+45 > len(p) || p[t] != 0x01 || p[t+5] != 0x05 || p[t+6] != 0 ||
+			p[t-1] != 0 || p[t-2] != 0 || binary.LittleEndian.Uint32(p[t+33:]) != 2 {
 			continue
 		}
 		id := binary.LittleEndian.Uint64(p[t+25:])

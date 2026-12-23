@@ -25,7 +25,8 @@ const instructions = "Read-only access to the local mail cache of new Outlook fo
 	"Start with list_accounts or list_messages; use read_message for one body and read_thread for a conversation. " +
 	"Every result has partial (true when anything could not be read, so the result may be incomplete; the counts say what), " +
 	"skipped_records, damaged_sections, unindexed_damaged (failing blocks without an index entry, mostly old copies), " +
-	"undecoded_blocks (blocks in a format the reader cannot decode, which may hold recent changes), unreadable_bodies " +
+	"undecoded_blocks (blocks in a format the reader cannot decode, which may hold recent changes), " +
+	"unknown_folder (messages in the store whose folder and account are not known; an account filter leaves them out), unreadable_bodies " +
 	"and unconfirmed (messages that may already be deleted; each message has a confirmed flag). " + warning
 
 // Result is the envelope of every tool result. It is a JSON object, as
@@ -40,10 +41,11 @@ type Result[T any] struct {
 	DamagedSections  []hxstore.Damage `json:"damaged_sections"`
 	UnindexedDamaged int              `json:"unindexed_damaged"`
 	UndecodedBlocks  int              `json:"undecoded_blocks"`
+	UnknownFolder    int              `json:"unknown_folder"`
 	Unconfirmed      int              `json:"unconfirmed"`
 	UnreadableBodies int              `json:"unreadable_bodies"`
 	// Partial is true when anything could not be read: records, blocks
-	// (damaged, unindexed or undecoded), bodies or the block index. The
+	// (damaged, unindexed or undecoded), folders, bodies or the block index. The
 	// result may then be incomplete.
 	Partial bool `json:"partial"`
 }
@@ -59,9 +61,9 @@ func envelope[T any](snap *service.Snapshot, rows []T) Result[T] {
 	}
 	return Result[T]{
 		ContentTrust: ContentTrust, Result: rows, SkippedRecords: st.SkippedRecords, DamagedSections: damage,
-		UnindexedDamaged: st.UnindexedDamaged, UndecodedBlocks: st.UndecodedBlocks,
+		UnindexedDamaged: st.UnindexedDamaged, UndecodedBlocks: st.UndecodedBlocks, UnknownFolder: st.UnknownFolder,
 		Partial: st.SkippedRecords > 0 || len(st.Damage) > 0 || st.UnindexedDamaged > 0 || st.UndecodedBlocks > 0 ||
-			st.IndexUnreadable,
+			st.UnknownFolder > 0 || st.IndexUnreadable,
 	}
 }
 
