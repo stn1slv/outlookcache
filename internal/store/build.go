@@ -45,14 +45,14 @@ func byNumber(a, b string) bool {
 // buildFolders picks one version of every folder record (a version in a
 // direct index slot wins), keeps folders of mail accounts and returns the
 // folder -> account map.
-func (s *Store) buildFolders(recs []folderRec, ids idSpace, roots map[uint64]map[string]uint64) map[uint64]uint64 {
-	best := map[uint64]folderRec{}
+func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]map[string]uint64) map[uint64]uint64 {
+	best := map[uint64]FolderRecord{}
 	for _, r := range recs {
-		if !ids.has(r.id) || !ids.has(r.parent) {
+		if !ids.has(r.ID) || !ids.has(r.Parent) {
 			continue
 		}
-		if old, ok := best[r.id]; !ok || r.direct || !old.direct {
-			best[r.id] = r
+		if old, ok := best[r.ID]; !ok || r.direct || !old.direct {
+			best[r.ID] = r
 		}
 	}
 	roleOf := map[uint64]string{}
@@ -64,15 +64,15 @@ func (s *Store) buildFolders(recs []folderRec, ids idSpace, roots map[uint64]map
 	folders := map[uint64]Folder{}
 	account := map[uint64]uint64{}
 	for id, r := range best {
-		if _, mail := roots[r.owner]; !mail {
+		if _, mail := roots[r.Owner]; !mail {
 			continue
 		}
-		f := Folder{ID: hexID(id), AccountID: hexID(r.owner), Name: r.name, Role: roleOf[id]}
-		if r.parent != r.owner {
-			f.ParentID = hexID(r.parent)
+		f := Folder{ID: hexID(id), AccountID: hexID(r.Owner), Name: r.Name, Role: roleOf[id]}
+		if r.Parent != r.Owner {
+			f.ParentID = hexID(r.Parent)
 		}
 		folders[id] = f
-		account[id] = r.owner
+		account[id] = r.Owner
 	}
 	// Role folders without a stored record still belong to their account.
 	for root, roles := range roots {
