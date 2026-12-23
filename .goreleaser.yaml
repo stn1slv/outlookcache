@@ -41,12 +41,26 @@ archives:
 
 changelog:
   sort: asc
+  format: "{{ .Message }} ({{ .SHA }})"
+  groups:
+    - title: New
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: Fixes
+      regexp: '^fix(\(.+\))?!?:'
+      order: 1
+    - title: Other changes
+      order: 2
   filters:
     exclude:
+      - '^Merge pull request '
       - '^docs(\(.+\))?:'
       - '^test(\(.+\))?:'
       - '^ci(\(.+\))?:'
       - '^chore(\(.+\))?:'
+
+release:
+  footer: "**Full changelog**: https://github.com/stn1slv/outlookcache/compare/{{ .PreviousTag }}...{{ .Tag }}"
 
 homebrew_casks:
   - name: outlookcache
