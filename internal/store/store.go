@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -299,10 +300,15 @@ func Load(data []byte, file string) (*Store, error) {
 	roles := roots2roles(roots)
 	folderAccount, folderRecs := s.buildFolders(recs, ids, roles)
 
-	hasRecord := map[uint64]bool{}
+	// The folder records by ID, also those with an unknown parent: the one in
+	// folderRecs, else one in a direct index slot, else the last one.
+	allRecs := map[uint64]FolderRecord{}
 	for _, r := range recs {
-		hasRecord[r.ID] = true
+		if old, ok := allRecs[r.ID]; !ok || r.direct || !old.direct {
+			allRecs[r.ID] = r
+		}
 	}
+	maps.Copy(allRecs, folderRecs)
 
 	// Choose the current copy of every item.
 	copies := map[uint64][]itemCopy{}
@@ -476,7 +482,7 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		s.Messages = append(s.Messages, m)
 	}
-	s.Stats.UnknownFolders = groupUnknown(lost, folderRecs, hasRecord, noInbox)
+	s.Stats.UnknownFolders = groupUnknown(lost, folderRecs, allRecs, noInbox)
 	sort.Slice(s.Messages, func(i, j int) bool { return byNumber(s.Messages[i].ID, s.Messages[j].ID) })
 	// Blocks keyed by an item vote for the item's account, like blocks of
 	// its folders and of the root.
@@ -496,17 +502,18 @@ func Load(data []byte, file string) (*Store, error) {
 
 // groupUnknown groups the unknown folders in lost (folder -> messages) by
 // the reason why they are unknown. used holds the folder records with a
-// known parent, and hasRecord every folder with a record.
-func groupUnknown(lost map[uint64]int, used map[uint64]FolderRecord, hasRecord, noInbox map[uint64]bool) []UnknownFolders {
+// known parent, and every also those with an unknown parent.
+func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noInbox map[uint64]bool) []UnknownFolders {
 	groups := map[UnknownFolderCause]*UnknownFolders{}
 	owners := map[UnknownFolderCause]map[uint64]bool{}
 	for id, messages := range lost {
-		r, ok := used[id]
+		r, found := every[id]
+		_, usable := used[id]
 		cause := UnknownOwner
 		switch {
-		case !hasRecord[id]:
+		case !found:
 			cause = UnknownNoRecord
-		case !ok:
+		case !usable:
 			cause = UnknownParent
 		case noInbox[r.Owner]:
 			cause = UnknownNoInbox
@@ -518,7 +525,7 @@ func groupUnknown(lost map[uint64]int, used map[uint64]FolderRecord, hasRecord, 
 		}
 		g.Folders++
 		g.Messages += messages
-		if ok {
+		if found {
 			owners[cause][r.Owner] = true
 			g.Owners = len(owners[cause])
 		}

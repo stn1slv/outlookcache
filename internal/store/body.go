@@ -91,11 +91,14 @@ func ParseBody(payload []byte) BodyRef {
 				}
 			}
 		}
-		if ref, ok := shiftedBody(hd, cls); ok {
+		ref, ok := shiftedBody(hd, cls)
+		switch {
+		case ok:
 			return ref
-		}
-		if n == 0 {
+		case n == 0:
 			return BodyRef{Kind: BodyNone}
+		case ref.Kind == BodyUnparsed:
+			return ref // a file without a path
 		}
 	case bodyFlagFile:
 		return externalBody(hd[cls:])
@@ -112,7 +115,8 @@ func ParseBody(payload []byte) BodyRef {
 // bodyAltMainAt: flag 0x82 gives the EFMData paths, and with flag 0x80 the
 // body starts bodyShiftSkip bytes plus the u32 at bodyShiftOffAt after the
 // class. It runs only when the flag at bodyMainAt is 0, and it does not
-// scan for other candidates.
+// scan for other candidates. ok is false when no body could be read; the
+// result is then BodyUnparsed only for flag 0x82 without a path.
 func shiftedBody(hd []byte, cls int) (BodyRef, bool) {
 	u32 := func(at int) uint32 { return binary.LittleEndian.Uint32(hd[cls+at:]) }
 	if u32(bodyShiftAt) != bodyShift {

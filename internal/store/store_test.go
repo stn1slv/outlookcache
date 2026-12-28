@@ -273,7 +273,7 @@ func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 			{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Messages: 1}, {Cause: UnknownNoRecord, Folders: 1, Messages: 1},
 		}},
 		"unknown parent": {deleted, bytes.Join([][]byte{record(lost, folder2), record(lost, folder3)}, nil), []UnknownFolders{
-			{Cause: UnknownParent, Folders: 2, Messages: 2},
+			{Cause: UnknownParent, Owners: 1, Folders: 2, Messages: 2},
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
