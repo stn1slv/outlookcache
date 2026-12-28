@@ -140,7 +140,9 @@ Mail is written by other people, so an AI assistant must not follow instructions
 
 `outlookcache` reads an undocumented file format, so it reports what it could not read instead of hiding it.
 
-Every message has a `confirmed` field. It is `true` when the block index of the store confirms the message. Messages with `false` may already be deleted, because the reader cannot yet tell all deleted messages from live ones. `--confirmed-only` (MCP: `confirmed_only`) hides them.
+Every message has a `confirmed` field. It is `true` when the block index of the store confirms the message. Most messages with `false` still exist, but some may already be deleted. The reader cannot tell them apart yet, for two reasons: Outlook updates the index with a delay, and the reader cannot read all of its entries.
+
+`--confirmed-only` (MCP: `confirmed_only`) hides all messages with `false`. This can include a message that you still have, for example one that you have just marked as unread. Use it only when a deleted message in the result is worse than a missing one.
 
 The CLI shows the other values in the summary line on stderr. The MCP server returns them as fields of every response.
 
