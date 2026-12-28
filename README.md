@@ -1,4 +1,6 @@
-# outlookcache
+<p align="center">
+  <img src="assets/banner.png" alt="outlookcache: local Outlook mail as JSON and MCP" width="800">
+</p>
 
 `outlookcache` reads the mail that new Outlook for Mac keeps on your computer. It prints accounts, folders, messages and message bodies as JSON, and it can also run as a read-only MCP server for AI assistants.
 
