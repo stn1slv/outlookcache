@@ -19,6 +19,17 @@ const (
 	BodyUnparsed = "unparsed" // the body record has a layout the reader does not know
 )
 
+// BodyCause is a fixed word for the reason why a body is unparsed.
+type BodyCause string
+
+// Reasons why a body is unparsed.
+const (
+	BodyNoBlock BodyCause = "no_block"       // no readable block belongs to the item
+	BodyNoClass BodyCause = "no_class"       // no item class in the head of the block
+	BodyNoFile  BodyCause = "no_file_path"   // the body is in a file, but no path could be read
+	BodyLayout  BodyCause = "unknown_layout" // there is a body record, but it could not be read
+)
+
 // Body record of an item: the unframed head of the item's block, before
 // the first object framing. Offsets are relative to the UTF-16 item class
 // in the head (at +1893 of the payload in most blocks).
@@ -43,6 +54,8 @@ type BodyRef struct {
 	HTML []byte   // BodyInline: the HTML document
 	Dir  string   // BodyExternal: the account folder number under Files/S0
 	File []string // BodyExternal: EFMData file names, best first
+	// Cause tells why Kind is BodyUnparsed (for Doctor).
+	Cause BodyCause
 }
 
 var (
@@ -59,7 +72,7 @@ func ParseBody(payload []byte) BodyRef {
 	hd := payload[:head]
 	cls := classAt(hd)
 	if cls < 0 {
-		return BodyRef{Kind: BodyUnparsed}
+		return BodyRef{Kind: BodyUnparsed, Cause: BodyNoClass}
 	}
 	main := binary.LittleEndian.Uint32(hd[cls+bodyMainAt:])
 	n := int(main & bodySizeMask)
@@ -91,7 +104,7 @@ func ParseBody(payload []byte) BodyRef {
 			return BodyRef{Kind: BodyInline, HTML: html}
 		}
 	}
-	return BodyRef{Kind: BodyUnparsed}
+	return BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}
 }
 
 // shiftedBody reads a head with bodyShift extra bytes before the class,
@@ -240,7 +253,7 @@ func externalBody(hd []byte) BodyRef {
 		ref.File = append(ref.File, m[2])
 	}
 	if len(ref.File) == 0 {
-		return BodyRef{Kind: BodyUnparsed}
+		return BodyRef{Kind: BodyUnparsed, Cause: BodyNoFile}
 	}
 	return ref
 }
@@ -270,14 +283,14 @@ func (s *Store) Body(id string) (BodyRef, error) {
 	}
 	block, ok := s.bodyBlock[v]
 	if !ok {
-		return BodyRef{Kind: BodyUnparsed}, nil
+		return BodyRef{Kind: BodyUnparsed, Cause: BodyNoBlock}, nil
 	}
 	b, err := hxstore.DecodeAt(s.data, block)
 	if err != nil {
 		return BodyRef{}, err
 	}
 	if b.Key != v { // never return another item's body record
-		return BodyRef{Kind: BodyUnparsed}, nil
+		return BodyRef{Kind: BodyUnparsed, Cause: BodyNoBlock}, nil
 	}
 	ref := ParseBody(b.Payload)
 	ref.HTML = bytes.Clone(ref.HTML) // do not keep the whole block alive

@@ -71,13 +71,13 @@ func TestParseBodyOtherKinds(t *testing.T) {
 		"another folder and a bad name are ignored")
 
 	assert.Equal(t, BodyNone, ParseBody(bodyHead(nil)).Kind)
-	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x00001234})).Kind, "flag 0 with a size")
-	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x82000010})).Kind, "file flag without a path")
-	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x5d001234})).Kind, "unknown flags")
-	assert.Equal(t, BodyUnparsed, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x80000005}, []byte(doc))).Kind, "size that is not a document")
-	assert.Equal(t, BodyUnparsed, ParseBody(make([]byte, 100)).Kind, "no class")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x00001234})), "flag 0 with a size")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyNoFile}, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x82000010})), "file flag without a path")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x5d001234})), "unknown flags")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}, ParseBody(bodyHead(map[int]uint32{bodyMainAt: 0x80000005}, []byte(doc))), "size that is not a document")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyNoClass}, ParseBody(make([]byte, 100)), "no class")
 	short := bytes.Join([][]byte{make([]byte, 10), encodeU16("IPM.Note")}, nil)
-	assert.Equal(t, BodyUnparsed, ParseBody(short).Kind, "class too close to the start")
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyNoClass}, ParseBody(short), "class too close to the start")
 
 	// Text before the class offset is never taken as the class, and paths
 	// before the class are ignored.

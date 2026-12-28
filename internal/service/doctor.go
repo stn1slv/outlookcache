@@ -65,6 +65,8 @@ type MessageReport struct {
 	// message with another sent time. Copies of one message do not count.
 	SharedMessageID int            `json:"shared_message_id"`
 	BodyKinds       map[string]int `json:"body_kinds"`
+	// UnparsedBodies counts the messages with an unparsed body by cause.
+	UnparsedBodies map[store.BodyCause]int `json:"unparsed_bodies,omitempty"`
 }
 
 // FolderReport counts folders.
@@ -75,6 +77,9 @@ type FolderReport struct {
 	UnnamedWithMail int `json:"unnamed_with_messages"`
 	// Unnamed groups the folders without a name.
 	Unnamed []UnnamedFolders `json:"unnamed,omitempty"`
+	// Unknown groups the folders of the messages in unknown folders. They
+	// are not in Total.
+	Unknown []store.UnknownFolders `json:"unknown,omitempty"`
 }
 
 // UnnamedFolders counts the folders without a name that have the same role
@@ -92,7 +97,10 @@ type AccountReport struct {
 	WithoutAddress int `json:"without_address"`
 }
 
-const unknown = "unknown"
+const (
+	unknown = "unknown"
+	noRole  = "none" // the role of a folder without a role
+)
 
 // Doctor checks how well this version reads the store at path (the default
 // profile when path is ""). The report is always filled as far as the store
@@ -152,7 +160,7 @@ func (r *Report) count(snap *Snapshot) {
 
 	m := &MessageReport{
 		Total: len(snap.Store.Messages), Skipped: st.SkippedRecords, Unconfirmed: st.Unconfirmed,
-		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{},
+		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{}, UnparsedBodies: st.UnparsedBodies,
 	}
 	hasMail := map[string]bool{}
 	sent := map[string]map[time.Time]int{} // Message-ID -> sent time -> messages
@@ -182,7 +190,7 @@ func (r *Report) count(snap *Snapshot) {
 			}
 		}
 	}
-	f := &FolderReport{Total: len(snap.Store.Folders)}
+	f := &FolderReport{Total: len(snap.Store.Folders), Unknown: st.UnknownFolders}
 	unnamed := map[UnnamedFolders]int{} // group with Count 0 -> folders
 	for _, folder := range snap.Store.Folders {
 		if folder.Name != "" {
@@ -192,7 +200,7 @@ func (r *Report) count(snap *Snapshot) {
 		if hasMail[folder.ID] {
 			f.UnnamedWithMail++
 		}
-		unnamed[UnnamedFolders{Role: cmp.Or(folder.Role, "none"), Cause: folder.NoName, WithMessages: hasMail[folder.ID]}]++
+		unnamed[UnnamedFolders{Role: cmp.Or(folder.Role, noRole), Cause: folder.NoName, WithMessages: hasMail[folder.ID]}]++
 	}
 	for group, n := range unnamed {
 		group.Count = n
@@ -249,8 +257,16 @@ func (r *Report) findProblems() {
 	if m.UnknownFolder > 0 {
 		r.problem("%d message(s) are in unknown folders", m.UnknownFolder)
 	}
-	if n := r.Folders.UnnamedWithMail; n > 0 {
-		r.problem("%d folder(s) with messages have no name", n)
+	noName := 0
+	for _, g := range r.Folders.Unnamed {
+		// Outlook stores some standard folders without a name. The role is
+		// shown for them, so nothing is lost.
+		if expected := g.Cause == store.NameEmpty && g.Role != noRole; g.WithMessages && !expected {
+			noName += g.Count
+		}
+	}
+	if noName > 0 {
+		r.problem("%d folder(s) with messages have no name", noName)
 	}
 	if r.Accounts.Total == 0 {
 		r.problem("no account was found")

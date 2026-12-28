@@ -56,7 +56,7 @@ outlookcache doctor                           # a report for bug reports, withou
 
 `doctor` checks how well this version reads your store. Its report holds only counts, version numbers and fixed words. It has no mail content, names, addresses, IDs or paths.
 
-When folders have no name, `folders.unnamed` in the report groups them by role and cause. An outbox without a name is normal. The causes are:
+When folders have no name, `folders.unnamed` in the report groups them by role and cause. The other commands show the role in place of a missing name. The causes are:
 
 | Cause | Meaning |
 |---|---|
@@ -64,7 +64,18 @@ When folders have no name, `folders.unnamed` in the report groups them by role a
 | `record_not_used` | A record was found, but its parent is unknown or its owner is not a mail account. |
 | `name_in_other_copy` | The chosen copy of the record has no name, but another copy has one. |
 | `name_not_read` | There is data in the place of the name, but it could not be read. |
-| `name_empty` | Outlook stores the folder without a name. |
+| `name_empty` | Outlook stores the folder without a name. This is normal for an outbox, and on some stores also for an inbox or a drafts folder, so `doctor` does not report it as a problem for a folder with a role. |
+
+When messages are in unknown folders, `folders.unknown` groups these folders by cause and counts the folders, their messages and their different owners (an owner is normally a mail account). The causes are:
+
+| Cause | Meaning |
+|---|---|
+| `no_record` | No readable record of the folder was found. |
+| `parent_unknown` | A record was found, but its parent is unknown. |
+| `account_without_inbox` | The owner of the folder has other standard folders but no Inbox, so it is not read as a mail account. |
+| `owner_not_account` | The owner of the folder has no standard folders. |
+
+When bodies could not be read, `messages.unparsed_bodies` counts them by cause: `no_block` (no readable block belongs to the message), `no_class` (the block has no item class), `no_file_path` (the body is in a file, but its path could not be read) and `unknown_layout` (all other cases).
 
 These commands print JSON to stdout and a summary to stderr, for example `# 12 result(s), 3 record(s) skipped, 0 damaged section(s), 123 undecoded block(s), 2 unconfirmed`. The values are explained in [Honest output](#honest-output).
 

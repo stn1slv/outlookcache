@@ -93,12 +93,18 @@ func TestFindProblems(t *testing.T) {
 	r := Report{
 		Store:    StoreReport{DamagedSections: 1, IndexUnreadable: true},
 		Messages: &MessageReport{Total: 100, Skipped: 5, WithoutSender: 6, UnknownFolder: 1, BodyKinds: map[string]int{store.BodyUnparsed: 7}},
-		Folders:  &FolderReport{UnnamedWithMail: 2}, Accounts: &AccountReport{},
+		Folders: &FolderReport{UnnamedWithMail: 9, Unnamed: []UnnamedFolders{
+			{Role: "inbox", Cause: store.NameEmpty, WithMessages: true, Count: 4}, // expected, the role is shown
+			{Role: "none", Cause: store.NameEmpty, WithMessages: true, Count: 2},
+			{Role: "inbox", Cause: store.NameNotRead, WithMessages: true, Count: 3},
+			{Role: "drafts", Cause: store.NoRecord, Count: 7}, // no messages
+		}},
+		Accounts: &AccountReport{},
 	}
 	r.findProblems()
 	assert.Equal(t, []string{
 		"6 message(s) have no sender", "7 message(s) have a body in an unknown layout", "1 message(s) are in unknown folders",
-		"2 folder(s) with messages have no name", "no account was found", "1 damaged section(s)", "the block index could not be read",
+		"5 folder(s) with messages have no name", "no account was found", "1 damaged section(s)", "the block index could not be read",
 	}, r.Problems, "5 skipped of 105 are not more than 5%")
 
 	r = Report{Messages: &MessageReport{Skipped: 9}, Folders: &FolderReport{}, Accounts: &AccountReport{Total: 1}}
@@ -149,4 +155,21 @@ func TestDoctorFindsWrongMessageIDs(t *testing.T) {
 	r = report(msg("<1@x>", "one", now), msg("<1@x>", "one", now), msg("", "a", now), msg("", "b", later))
 	assert.Zero(t, r.Messages.SharedMessageID, "copies of one message, and messages without an ID, are fine")
 	assert.Empty(t, r.Problems)
+}
+
+func TestDoctorReportsWhyFoldersAndBodiesAreUnknown(t *testing.T) {
+	t.Parallel()
+	r := &Report{}
+	r.count(&Snapshot{Store: &store.Store{Stats: store.Stats{
+		UnknownFolder:  3,
+		UnknownFolders: []store.UnknownFolders{{Cause: store.UnknownNoInbox, Owners: 1, Folders: 2, Messages: 3}},
+		UnparsedBodies: map[store.BodyCause]int{store.BodyNoBlock: 3},
+	}}})
+	folders, err := json.Marshal(r.Folders)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"total":0,"without_name":0,"unnamed_with_messages":0,
+		"unknown":[{"cause":"account_without_inbox","owners":1,"folders":2,"messages":3}]}`, string(folders))
+	messages, err := json.Marshal(r.Messages)
+	require.NoError(t, err)
+	assert.Contains(t, string(messages), `"unparsed_bodies":{"no_block":3}`)
 }

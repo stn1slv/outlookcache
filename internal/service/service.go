@@ -4,6 +4,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -366,6 +367,7 @@ func (s *Snapshot) Folders(ctx context.Context, account string) ([]FolderRow, er
 			return nil, err
 		}
 		if id == "" || f.AccountID == id {
+			f.Name = displayName(f)
 			out = append(out, FolderRow{Folder: f, Total: total[f.ID], Unread: unread[f.ID], Unconfirmed: unconfirmed[f.ID]})
 		}
 	}
@@ -404,8 +406,13 @@ func (s *Snapshot) folderIDs(folder, accountID string) (map[string]bool, error) 
 
 func (s *Snapshot) row(m store.Message) MessageRow {
 	f := s.folders[m.FolderID]
-	return MessageRow{Message: m, FolderName: f.Name, FolderRole: f.Role}
+	return MessageRow{Message: m, FolderName: displayName(f), FolderRole: f.Role}
 }
+
+// displayName returns the stored name of a folder, or its role when the
+// store has no name for it (always for an Outbox, on some stores also for
+// an Inbox or Drafts).
+func displayName(f store.Folder) string { return cmp.Or(f.Name, f.Role) }
 
 // When returns the received time, else the sent time, else zero.
 func When(m store.Message) time.Time {

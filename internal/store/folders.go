@@ -112,7 +112,8 @@ var roleSlots = map[int]string{
 // readRootSlots reads the role slots of a block whose payload starts with
 // an account root record: at each role offset a reference
 // [type u16 = 0x4d][8 zero bytes][folder ID][u32 2][owner][folder ID][owner].
-// ok is false unless the Inbox slot holds a folder owned by key.
+// ok is false unless the Inbox slot holds a folder owned by key; the other
+// roles are then still returned.
 func readRootSlots(p []byte, key uint64) (map[string]uint64, bool) {
 	ref := func(at int) (uint64, bool) {
 		if at+46 > len(p) || binary.LittleEndian.Uint16(p[at:]) != 0x4d || !bytes.Equal(p[at+2:at+10], nineZ[:8]) ||
@@ -124,16 +125,14 @@ func readRootSlots(p []byte, key uint64) (map[string]uint64, bool) {
 		return id, owner == key && binary.LittleEndian.Uint64(p[at+30:]) == id &&
 			binary.LittleEndian.Uint64(p[at+38:]) == key
 	}
-	if _, ok := ref(861); !ok {
-		return nil, false
-	}
 	roles := map[string]uint64{}
 	for at, role := range roleSlots {
 		if id, ok := ref(at); ok {
 			roles[role] = id
 		}
 	}
-	return roles, true
+	_, ok := roles["inbox"]
+	return roles, ok
 }
 
 var filesS0 = encodeU16("/Files/S0/")

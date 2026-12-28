@@ -253,6 +253,56 @@ func TestLoadTellsWhyAFolderHasNoName(t *testing.T) {
 	}
 }
 
+func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
+	t.Parallel()
+	const root2, folder2, folder3, lost = uint64(0x18760001), uint64(0x18760010), uint64(0x18760011), uint64(0x18999999)
+	record := func(parent, id uint64) []byte {
+		return bytes.ReplaceAll(folderRecord(v118Tail, parent, id, "Old mail"), u64(tRoot), u64(root2))
+	}
+	both := bytes.Join([][]byte{record(root2, folder2), record(root2, folder3)}, nil)
+	deleted, inbox := map[int]uint64{429: folder2}, map[int]uint64{429: folder3, 861: folder2}
+	for name, c := range map[string]struct {
+		slots   map[int]uint64 // standard folders of the second mailbox
+		records []byte
+		want    []UnknownFolders
+	}{
+		"mail account":        {inbox, both, nil},
+		"without inbox":       {deleted, both, []UnknownFolders{{Cause: UnknownNoInbox, Owners: 1, Folders: 2, Messages: 2}}},
+		"no standard folders": {nil, both, []UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Messages: 2}}},
+		"no record": {deleted, record(root2, folder2), []UnknownFolders{
+			{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Messages: 1}, {Cause: UnknownNoRecord, Folders: 1, Messages: 1},
+		}},
+		"unknown parent": {deleted, bytes.Join([][]byte{record(lost, folder2), record(lost, folder3)}, nil), []UnknownFolders{
+			{Cause: UnknownParent, Folders: 2, Messages: 2},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			head := make([]byte, 2048)
+			for at, id := range c.slots {
+				copy(head[at:], slotRef(id, root2))
+			}
+			blocks := append(make([][]byte, 0, 5),
+				hxtest.Block(8, tRoot, rootPayloadTail(v118Tail)),
+				hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+				hxtest.Block(8, root2, bytes.Join([][]byte{
+					head, c.records, make([]byte, 32), framing(root2, 0x02e0, 40, nil), framing(folder2, 0x1e3, 40, nil), framing(folder3, 0x1e3, 40, nil),
+				}, nil)),
+			)
+			for i, folder := range []uint64{folder2, folder3} {
+				item := bytes.ReplaceAll(itemPayload(v118, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true), u64(tItem), u64(tItem+0x100+uint64(i)))
+				copy(item[v118.folder:], u64(folder))
+				blocks = append(blocks, hxtest.Block(8, 0x18900009+uint64(i), item)) // not keyed by the item
+			}
+			s, err := Load(hxtest.FileWithIndex(blocks, []bool{true, true, true, true, true}), "t.hxd")
+			require.NoError(t, err)
+			require.Len(t, s.Messages, 2)
+			assert.Equal(t, c.want, s.Stats.UnknownFolders)
+			assert.Equal(t, map[BodyCause]int{BodyNoBlock: 2}, s.Stats.UnparsedBodies)
+		})
+	}
+}
+
 // blockAt returns the file offset of the n-th valid block.
 func blockAt(t *testing.T, data []byte, n int) int64 {
 	t.Helper()

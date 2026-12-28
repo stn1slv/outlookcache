@@ -45,7 +45,7 @@ func byNumber(a, b string) bool {
 // buildFolders picks one version of every folder record (a version in a
 // direct index slot wins), keeps folders of mail accounts and returns the
 // folder -> account map.
-func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]map[string]uint64) map[uint64]uint64 {
+func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]map[string]uint64) (account map[uint64]uint64, records map[uint64]FolderRecord) {
 	best := map[uint64]FolderRecord{}
 	// Over all copies of a record, also those that are not used below: any
 	// copy, a copy with a name, a copy with a name that could not be read.
@@ -68,7 +68,7 @@ func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]
 		}
 	}
 	folders := map[uint64]Folder{}
-	account := map[uint64]uint64{}
+	account = map[uint64]uint64{}
 	for id, r := range best {
 		if _, mail := roots[r.Owner]; !mail {
 			continue
@@ -106,7 +106,7 @@ func (s *Store) buildFolders(recs []FolderRecord, ids idSpace, roots map[uint64]
 		s.Folders = append(s.Folders, f)
 	}
 	sort.Slice(s.Folders, func(i, j int) bool { return byNumber(s.Folders[i].ID, s.Folders[j].ID) })
-	return account
+	return account, best
 }
 
 // buildAccounts creates one account per root with role slots. Its Files/S0

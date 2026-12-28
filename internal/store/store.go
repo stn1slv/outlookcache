@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -59,6 +60,32 @@ const (
 	NameEmpty NoNameCause = "name_empty"
 )
 
+// UnknownFolderCause is a fixed word for the reason why the folder of a
+// message is not known.
+type UnknownFolderCause string
+
+// Reasons why the folder of a message is not known.
+const (
+	// UnknownNoRecord: no readable record of the folder was found.
+	UnknownNoRecord UnknownFolderCause = "no_record"
+	// UnknownParent: there is a folder record, but its parent is not a known
+	// object.
+	UnknownParent UnknownFolderCause = "parent_unknown"
+	// UnknownNoInbox: the owner of the folder has other standard folders but
+	// no Inbox, so it is not read as a mail account.
+	UnknownNoInbox UnknownFolderCause = "account_without_inbox"
+	// UnknownOwner: the owner of the folder has no standard folders.
+	UnknownOwner UnknownFolderCause = "owner_not_account"
+)
+
+// UnknownFolders counts the unknown folders that have the same cause.
+type UnknownFolders struct {
+	Cause    UnknownFolderCause `json:"cause"`
+	Owners   int                `json:"owners"` // different owners in the folder records
+	Folders  int                `json:"folders"`
+	Messages int                `json:"messages"`
+}
+
 // Message is one message item with its current copy.
 type Message struct {
 	ID             string       `json:"id"`
@@ -110,6 +137,12 @@ type Stats struct {
 	UnknownFolder int `json:"unknown_folder"`
 	Unconfirmed   int `json:"unconfirmed"`
 	Ambiguous     int `json:"ambiguous"`
+	// UnknownFolders groups the folders of the messages in UnknownFolder by
+	// cause (for Doctor).
+	UnknownFolders []UnknownFolders `json:"-"`
+	// UnparsedBodies counts the messages with an unparsed body by cause (for
+	// Doctor).
+	UnparsedBodies map[BodyCause]int `json:"-"`
 	// IndexUnreadable is true when the block index has an unexpected
 	// layout; every message is then unconfirmed.
 	IndexUnreadable bool `json:"index_unreadable,omitempty"`
@@ -198,6 +231,7 @@ func Load(data []byte, file string) (*Store, error) {
 	lists := map[uint16]map[uint64][]objVersion{typeTo: {}, typeCc: {}, typeBcc: {}, typeAttachment: {}}
 	var recs []FolderRecord
 	roots := map[uint64]rootSeen{}
+	noInbox := map[uint64]bool{}            // objects with standard folders but no Inbox
 	dirVotes := map[uint64]map[string]int{} // block key -> dir -> votes
 	blockKey := map[int64]uint64{}
 	ownBlock := map[uint64]objVersion{} // block key -> its block (direct slot, else last)
@@ -211,6 +245,8 @@ func Load(data []byte, file string) (*Store, error) {
 			if old, seen := roots[b.Key]; !seen || direct || !old.direct {
 				roots[b.Key] = rootSeen{roles, direct}
 			}
+		} else if len(roles) > 0 {
+			noInbox[b.Key] = true
 		}
 		for _, d := range filesDirs(b.Payload) {
 			if dirVotes[b.Key] == nil {
@@ -261,7 +297,12 @@ func Load(data []byte, file string) (*Store, error) {
 	}
 
 	roles := roots2roles(roots)
-	folderAccount := s.buildFolders(recs, ids, roles)
+	folderAccount, folderRecs := s.buildFolders(recs, ids, roles)
+
+	hasRecord := map[uint64]bool{}
+	for _, r := range recs {
+		hasRecord[r.ID] = true
+	}
 
 	// Choose the current copy of every item.
 	copies := map[uint64][]itemCopy{}
@@ -338,7 +379,7 @@ func Load(data []byte, file string) (*Store, error) {
 	for id, block := range s.bodyBlock {
 		bodyOf[block] = append(bodyOf[block], id)
 	}
-	bodyKind := make(map[uint64]string, len(picks))
+	bodyRef := make(map[uint64]BodyRef, len(picks)) // without the HTML
 	frames := map[int64]map[int][]byte{}
 	for block, offs := range need {
 		b, err := hxstore.DecodeAt(data, block)
@@ -346,7 +387,8 @@ func Load(data []byte, file string) (*Store, error) {
 			return nil, err
 		}
 		for _, id := range bodyOf[block] {
-			bodyKind[id] = ParseBody(b.Payload).Kind
+			ref := ParseBody(b.Payload)
+			bodyRef[id] = BodyRef{Kind: ref.Kind, Cause: ref.Cause}
 		}
 		m := map[int][]byte{}
 		hxstore.ForEachFraming(b.Payload, func(f hxstore.Framing) {
@@ -358,6 +400,8 @@ func Load(data []byte, file string) (*Store, error) {
 	}
 	obj := func(block int64, frame int) []byte { return frames[block][frame] }
 
+	s.Stats.UnparsedBodies = map[BodyCause]int{}
+	lost := map[uint64]int{} // unknown folder -> messages
 	for id, p := range picks {
 		o := obj(p.block, p.frame)
 		if o == nil {
@@ -378,10 +422,13 @@ func Load(data []byte, file string) (*Store, error) {
 			ID: hexID(id), ConversationID: hexID(conv), FolderID: hexID(p.folder), AccountID: hexID(folderAccount[p.folder]),
 			Subject: text.Subject, Preview: text.Preview, MessageID: text.MessageID, ItemClass: text.Class,
 			Read: p.status&l.readBit != 0, HasAttachments: o[l.attach]&l.attachBit != 0,
-			Confirmed: p.confirmed, Ambiguous: p.ambiguous, BodyKind: bodyKind[id],
+			Confirmed: p.confirmed, Ambiguous: p.ambiguous, BodyKind: bodyRef[id].Kind,
 		}
 		if m.BodyKind == "" {
 			m.BodyKind = BodyUnparsed // no block keyed by the item ID
+		}
+		if m.BodyKind == BodyUnparsed {
+			s.Stats.UnparsedBodies[cmp.Or(bodyRef[id].Cause, BodyNoBlock)]++
 		}
 		s.listed[id] = true
 		if v := binary.LittleEndian.Uint64(o[l.replyTo:]); ids.has(v) && v != id {
@@ -419,6 +466,7 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		if m.AccountID == "" {
 			s.Stats.UnknownFolder++
+			lost[p.folder]++
 		}
 		if !m.Confirmed {
 			s.Stats.Unconfirmed++
@@ -428,6 +476,7 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		s.Messages = append(s.Messages, m)
 	}
+	s.Stats.UnknownFolders = groupUnknown(lost, folderRecs, hasRecord, noInbox)
 	sort.Slice(s.Messages, func(i, j int) bool { return byNumber(s.Messages[i].ID, s.Messages[j].ID) })
 	// Blocks keyed by an item vote for the item's account, like blocks of
 	// its folders and of the root.
@@ -443,6 +492,46 @@ func Load(data []byte, file string) (*Store, error) {
 	s.buildAccounts(roles, dirVotes, owner)
 	s.fillAddresses()
 	return s, nil
+}
+
+// groupUnknown groups the unknown folders in lost (folder -> messages) by
+// the reason why they are unknown. used holds the folder records with a
+// known parent, and hasRecord every folder with a record.
+func groupUnknown(lost map[uint64]int, used map[uint64]FolderRecord, hasRecord, noInbox map[uint64]bool) []UnknownFolders {
+	groups := map[UnknownFolderCause]*UnknownFolders{}
+	owners := map[UnknownFolderCause]map[uint64]bool{}
+	for id, messages := range lost {
+		r, ok := used[id]
+		cause := UnknownOwner
+		switch {
+		case !hasRecord[id]:
+			cause = UnknownNoRecord
+		case !ok:
+			cause = UnknownParent
+		case noInbox[r.Owner]:
+			cause = UnknownNoInbox
+		}
+		g := groups[cause]
+		if g == nil {
+			g = &UnknownFolders{Cause: cause}
+			groups[cause], owners[cause] = g, map[uint64]bool{}
+		}
+		g.Folders++
+		g.Messages += messages
+		if ok {
+			owners[cause][r.Owner] = true
+			g.Owners = len(owners[cause])
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]UnknownFolders, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Cause < out[j].Cause })
+	return out
 }
 
 type rootSeen struct {

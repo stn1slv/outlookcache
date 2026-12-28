@@ -71,7 +71,7 @@ func TestAccountsAndFolders(t *testing.T) {
 	assert.Equal(t, 1, byName["Inbox/inbox"].Unconfirmed, "message 2 is not in a direct slot")
 	assert.Equal(t, 1, byName["Sent Items/sent"].Total)
 	assert.Equal(t, "18750010", byName["Projects/"].ParentID)
-	assert.Contains(t, byName, "/deleted", "a role folder without a stored name")
+	assert.Contains(t, byName, "deleted/deleted", "a role folder without a stored name shows its role")
 }
 
 func TestMessages(t *testing.T) {
@@ -486,4 +486,21 @@ func TestOlderFormatGivesTheSameResults(t *testing.T) {
 	assert.Equal(t, folders, oldFolders)
 	assert.Equal(t, thread, oldThread)
 	assert.Equal(t, "<18800003@example.com>", list.Messages[0].MessageID, "the reply has its own ID, not the one it answers")
+}
+
+func TestFolderWithoutNameShowsItsRole(t *testing.T) {
+	t.Parallel()
+	unnamed := []store.Folder{{ID: "1", Role: "inbox", NoName: store.NameEmpty}, {ID: "2", NoName: store.NameEmpty}}
+	s := &Snapshot{
+		Store:   &store.Store{Folders: unnamed, Messages: []store.Message{{ID: "a", FolderID: "1"}, {ID: "b", FolderID: "2"}}},
+		folders: map[string]store.Folder{"1": unnamed[0], "2": unnamed[1]},
+	}
+	folders, err := s.Folders(context.Background(), "")
+	require.NoError(t, err)
+	require.Len(t, folders, 2)
+	assert.Equal(t, "inbox", folders[0].Name)
+	assert.Empty(t, folders[1].Name, "no role to show")
+	assert.Empty(t, s.Store.Folders[0].Name, "the store data is not changed")
+	assert.Equal(t, "inbox", s.row(s.Store.Messages[0]).FolderName)
+	assert.Empty(t, s.row(s.Store.Messages[1]).FolderName)
 }
