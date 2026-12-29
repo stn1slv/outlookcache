@@ -504,3 +504,26 @@ func TestFolderWithoutNameShowsItsRole(t *testing.T) {
 	assert.Equal(t, "inbox", s.row(s.Store.Messages[0]).FolderName)
 	assert.Empty(t, s.row(s.Store.Messages[1]).FolderName)
 }
+
+func TestFolderWithoutAccount(t *testing.T) {
+	t.Parallel()
+	folders := []store.Folder{{ID: "1", AccountID: "a1", Name: "Old mail"}, {ID: "2", Name: "Old mail"}}
+	s := &Snapshot{
+		Store: &store.Store{
+			Accounts: []store.Account{{ID: "a1"}}, Folders: folders,
+			Messages: []store.Message{{ID: "a", AccountID: "a1", FolderID: "1"}, {ID: "b", FolderID: "2"}},
+		},
+		folders: map[string]store.Folder{"1": folders[0], "2": folders[1]},
+	}
+	for account, want := range map[string]int{"": 2, "a1": 1} {
+		rows, err := s.Folders(context.Background(), account)
+		require.NoError(t, err)
+		assert.Len(t, rows, want, "folders with account %q", account)
+		list, err := s.Messages(context.Background(), Filter{Account: account, Folder: "old mail"}, Options{})
+		require.NoError(t, err)
+		assert.Len(t, list.Messages, want, "messages with account %q", account)
+	}
+	_, err := s.Messages(context.Background(), Filter{Account: "a1", Folder: "2"}, Options{})
+	require.ErrorIs(t, err, ErrNotFound, "the folder does not belong to the account")
+	assert.Equal(t, "Old mail", s.row(s.Store.Messages[1]).FolderName)
+}

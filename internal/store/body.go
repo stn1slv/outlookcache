@@ -2,9 +2,11 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -67,9 +69,7 @@ var (
 // ParseBody reads the body record from the decoded payload of an item's
 // block. It never fails: a layout it does not know gives BodyUnparsed.
 func ParseBody(payload []byte) BodyRef {
-	head := len(payload)
-	hxstore.ForEachFraming(payload, func(f hxstore.Framing) { head = min(head, f.Offset) })
-	hd := payload[:head]
+	hd := headOf(payload)
 	cls := classAt(hd)
 	if cls < 0 {
 		return BodyRef{Kind: BodyUnparsed, Cause: BodyNoClass}
@@ -110,6 +110,73 @@ func ParseBody(payload []byte) BodyRef {
 	return BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}
 }
 
+// headOf returns the part of a payload before the first object framing.
+func headOf(payload []byte) []byte {
+	head := len(payload)
+	hxstore.ForEachFraming(payload, func(f hxstore.Framing) { head = min(head, f.Offset) })
+	return payload[:head]
+}
+
+// NoClassBodies counts the bodies with the cause BodyNoClass whose blocks
+// hold the same things.
+type NoClassBodies struct {
+	// EarlyClass: there is an item class, but before bodyClassFrom.
+	EarlyClass bool `json:"early_class"`
+	HTML       bool `json:"html"` // the end of an HTML document is somewhere in the block
+	File       bool `json:"file"` // the path of a body file is somewhere in the block
+	Messages   int  `json:"messages"`
+	// The smallest and largest size of the head of the block.
+	HeadMin int `json:"head_min"`
+	HeadMax int `json:"head_max"`
+	// The smallest and largest offset of the early class.
+	ClassMin int `json:"class_min,omitempty"`
+	ClassMax int `json:"class_max,omitempty"`
+}
+
+// describeNoClass tells what the block of one body with the cause
+// BodyNoClass holds.
+func describeNoClass(payload []byte) NoClassBodies {
+	hd := headOf(payload)
+	d := NoClassBodies{
+		HTML: bytes.Contains(asciiLower(payload), htmlEnd), File: bytes.Contains(payload, encodeU16("/EFMData/")),
+		Messages: 1, HeadMin: len(hd), HeadMax: len(hd),
+	}
+	if at := firstClass(hd); at >= 0 {
+		d.EarlyClass, d.ClassMin, d.ClassMax = true, at, at
+	}
+	return d
+}
+
+// groupNoClass adds up the descriptions that differ only in the numbers.
+func groupNoClass(ds []NoClassBodies) []NoClassBodies {
+	var out []NoClassBodies
+	for _, d := range ds {
+		i := slices.IndexFunc(out, func(g NoClassBodies) bool {
+			return g.EarlyClass == d.EarlyClass && g.HTML == d.HTML && g.File == d.File
+		})
+		if i < 0 {
+			out = append(out, d)
+			continue
+		}
+		g := &out[i]
+		g.Messages += d.Messages
+		g.HeadMin, g.HeadMax = min(g.HeadMin, d.HeadMin), max(g.HeadMax, d.HeadMax)
+		g.ClassMin, g.ClassMax = min(g.ClassMin, d.ClassMin), max(g.ClassMax, d.ClassMax)
+	}
+	flags := func(g NoClassBodies) int {
+		n := 0
+		for _, f := range []bool{g.EarlyClass, g.HTML, g.File} {
+			n *= 2
+			if f {
+				n++
+			}
+		}
+		return n
+	}
+	slices.SortFunc(out, func(a, b NoClassBodies) int { return cmp.Compare(flags(a), flags(b)) })
+	return out
+}
+
 // shiftedBody reads a head with bodyShift extra bytes before the class,
 // marked by the u32 bodyShift at bodyShiftAt. Its main field is at
 // bodyAltMainAt: flag 0x82 gives the EFMData paths, and with flag 0x80 the
@@ -145,17 +212,22 @@ func shiftedBody(hd []byte, cls int) (BodyRef, bool) {
 // "REPORT.") at or after bodyClassFrom in the head, or -1. Text before
 // that offset is never taken as the class.
 func classAt(hd []byte) int {
-	tail := hd[min(len(hd), bodyClassFrom):]
-	at := -1
-	for _, prefix := range []string{"IPM.", "REPORT."} {
-		if k := bytes.Index(tail, encodeU16(prefix)); k >= 0 && (at < 0 || k < at) {
-			at = k
-		}
-	}
+	at := firstClass(hd[min(len(hd), bodyClassFrom):])
 	if at < 0 {
 		return -1
 	}
 	return bodyClassFrom + at
+}
+
+// firstClass returns the offset of the first UTF-16 item class in b, or -1.
+func firstClass(b []byte) int {
+	at := -1
+	for _, prefix := range []string{"IPM.", "REPORT."} {
+		if k := bytes.Index(b, encodeU16(prefix)); k >= 0 && (at < 0 || k < at) {
+			at = k
+		}
+	}
+	return at
 }
 
 // inlineBody finds the n-byte HTML document that follows the class. The

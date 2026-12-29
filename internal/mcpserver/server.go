@@ -26,7 +26,7 @@ const instructions = "Read-only access to the local mail cache of new Outlook fo
 	"Every result has partial (true when anything could not be read, so the result may be incomplete; the counts say what), " +
 	"skipped_records, damaged_sections, unindexed_damaged (failing blocks without an index entry, mostly old copies), " +
 	"undecoded_blocks (blocks in a format the reader cannot decode, which may hold recent changes), " +
-	"unknown_folder (messages in the store whose folder and account are not known; an account filter leaves them out), unreadable_bodies " +
+	"unknown_folder (messages in the store whose folder belongs to no known account; an account filter leaves them out), unreadable_bodies " +
 	"and unconfirmed (messages that may already be deleted; each message has a confirmed flag). " + warning
 
 // Result is the envelope of every tool result. It is a JSON object, as

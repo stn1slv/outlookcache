@@ -87,6 +87,64 @@ func TestParseBodyOtherKinds(t *testing.T) {
 	assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}}, ParseBody(rec))
 }
 
+func TestDescribeNoClass(t *testing.T) {
+	t.Parallel()
+	object := framing(tItem, typeMessage, 40, nil)
+	path := encodeU16("/Users/x/Files/S0/2/EFMData/17.dat")
+	class := encodeU16("IPM.Note")
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	for name, c := range map[string]struct {
+		payload []byte
+		want    NoClassBodies
+	}{
+		"short head":       {join(make([]byte, 300), object), NoClassBodies{HeadMin: 300, HeadMax: 300}},
+		"long head":        {join(make([]byte, 3000), object), NoClassBodies{HeadMin: 3000, HeadMax: 3000}},
+		"early class":      {join(make([]byte, 1500), class, make([]byte, 484), object), NoClassBodies{EarlyClass: true, HeadMin: 2000, HeadMax: 2000, ClassMin: 1500, ClassMax: 1500}},
+		"class in objects": {join(make([]byte, 300), object, class), NoClassBodies{HeadMin: 300, HeadMax: 300}},
+		"HTML in the head": {join(make([]byte, 2000), []byte("<HTML>x</HTML>"), object), NoClassBodies{HTML: true, HeadMin: 2014, HeadMax: 2014}},
+		"HTML in objects":  {join(make([]byte, 300), object, []byte(doc)), NoClassBodies{HTML: true, HeadMin: 300, HeadMax: 300}},
+		"path of a file":   {join(make([]byte, 300), object, path), NoClassBodies{File: true, HeadMin: 300, HeadMax: 300}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c.want.Messages = 1
+			assert.Equal(t, BodyNoClass, ParseBody(c.payload).Cause)
+			assert.Equal(t, c.want, describeNoClass(c.payload))
+		})
+	}
+}
+
+func TestGroupNoClass(t *testing.T) {
+	t.Parallel()
+	assert.Nil(t, groupNoClass(nil))
+	assert.Equal(t, []NoClassBodies{
+		{Messages: 2, HeadMin: 100, HeadMax: 300},
+		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
+		{EarlyClass: true, Messages: 2, HeadMin: 1900, HeadMax: 2000, ClassMin: 10, ClassMax: 20},
+	}, groupNoClass([]NoClassBodies{
+		{EarlyClass: true, Messages: 1, HeadMin: 2000, HeadMax: 2000, ClassMin: 10, ClassMax: 10},
+		{Messages: 1, HeadMin: 300, HeadMax: 300},
+		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
+		{EarlyClass: true, Messages: 1, HeadMin: 1900, HeadMax: 1900, ClassMin: 20, ClassMax: 20},
+		{Messages: 1, HeadMin: 100, HeadMax: 100},
+	}))
+}
+
+func TestLoadDescribesBodiesWithoutClass(t *testing.T) {
+	t.Parallel()
+	item := itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)
+	s, err := Load(hxtest.FileWithIndex([][]byte{
+		hxtest.Block(8, tRoot, rootPayload()),
+		hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+		hxtest.Block(8, tItem, append(make([]byte, 300), item...)),
+	}, []bool{true, true, true}), "t.hxd")
+	require.NoError(t, err)
+	require.Len(t, s.Messages, 1)
+	assert.Equal(t, BodyUnparsed, s.Messages[0].BodyKind)
+	assert.Equal(t, map[BodyCause]int{BodyNoClass: 1}, s.Stats.UnparsedBodies)
+	assert.Equal(t, []NoClassBodies{{Messages: 1, HeadMin: 300, HeadMax: 300}}, s.Stats.NoClassBodies)
+}
+
 func TestStoreBody(t *testing.T) {
 	t.Parallel()
 	_, err := (&Store{}).Body("zz")

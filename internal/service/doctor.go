@@ -18,7 +18,7 @@ import (
 )
 
 // Report is the result of Doctor. People paste it into public issues, so it
-// holds only counts, versions and fixed words: no mail content, names,
+// holds only counts, sizes, offsets, versions and fixed words: no mail content, names,
 // addresses, IDs or paths.
 type Report struct {
 	Version  string           `json:"outlookcache"`
@@ -67,6 +67,8 @@ type MessageReport struct {
 	BodyKinds       map[string]int `json:"body_kinds"`
 	// UnparsedBodies counts the messages with an unparsed body by cause.
 	UnparsedBodies map[store.BodyCause]int `json:"unparsed_bodies,omitempty"`
+	// NoClassBodies tells more about the bodies with the cause no_class.
+	NoClassBodies []store.NoClassBodies `json:"no_class_bodies,omitempty"`
 }
 
 // FolderReport counts folders.
@@ -77,8 +79,8 @@ type FolderReport struct {
 	UnnamedWithMail int `json:"unnamed_with_messages"`
 	// Unnamed groups the folders without a name.
 	Unnamed []UnnamedFolders `json:"unnamed,omitempty"`
-	// Unknown groups the folders of the messages in unknown folders. They
-	// are not in Total.
+	// Unknown groups the folders of the messages in unknown folders. Only
+	// those with a name and a known parent are also in Total.
 	Unknown []store.UnknownFolders `json:"unknown,omitempty"`
 }
 
@@ -161,6 +163,7 @@ func (r *Report) count(snap *Snapshot) {
 	m := &MessageReport{
 		Total: len(snap.Store.Messages), Skipped: st.SkippedRecords, Unconfirmed: st.Unconfirmed,
 		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{}, UnparsedBodies: st.UnparsedBodies,
+		NoClassBodies: st.NoClassBodies,
 	}
 	hasMail := map[string]bool{}
 	sent := map[string]map[time.Time]int{} // Message-ID -> sent time -> messages

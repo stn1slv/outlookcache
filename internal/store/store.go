@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -28,11 +29,11 @@ type Account struct {
 	Roles   map[string]string `json:"roles"`             // role -> folder ID
 }
 
-// Folder is a mail folder with a stored name.
+// Folder is a mail folder.
 type Folder struct {
 	ID        string `json:"id"`
 	ParentID  string `json:"parent_id,omitempty"`
-	AccountID string `json:"account_id"`
+	AccountID string `json:"account_id"` // "" when the owner is not a known mail account
 	Name      string `json:"name"`
 	Role      string `json:"role,omitempty"`
 	// NoName tells why Name is empty (for Doctor); "" for a folder with a
@@ -75,7 +76,11 @@ const (
 	// UnknownNoInbox: the owner of the folder has other standard folders but
 	// no Inbox, so it is not read as a mail account.
 	UnknownNoInbox UnknownFolderCause = "account_without_inbox"
-	// UnknownOwner: the owner of the folder has no standard folders.
+	// UnknownOwnerLost: no readable block of the owner of the folder was
+	// found, so its standard folders are not known.
+	UnknownOwnerLost UnknownFolderCause = "owner_not_found"
+	// UnknownOwner: there is a block of the owner of the folder, but no
+	// standard folders at the known offsets.
 	UnknownOwner UnknownFolderCause = "owner_not_account"
 )
 
@@ -84,7 +89,12 @@ type UnknownFolders struct {
 	Cause    UnknownFolderCause `json:"cause"`
 	Owners   int                `json:"owners"` // different owners in the folder records
 	Folders  int                `json:"folders"`
+	Named    int                `json:"named"` // folders with a stored name; only the ones in Store.Folders
 	Messages int                `json:"messages"`
+	// RefsAt holds the offsets of the folder references in the owners'
+	// blocks, in the form of the role slots. In a mail account they include
+	// the offsets of the standard folders.
+	RefsAt []int `json:"folder_refs_at,omitempty"`
 }
 
 // Message is one message item with its current copy.
@@ -132,9 +142,9 @@ type Stats struct {
 	// SkippedRecords counts items that have no copy with a known folder or
 	// whose chosen copy has no readable string run.
 	SkippedRecords int `json:"skipped_records"`
-	// UnknownFolder counts messages whose folder has no readable record, so
-	// their folder name and account are not known. An account filter leaves
-	// them out.
+	// UnknownFolder counts messages whose folder belongs to no known mail
+	// account. An account filter leaves them out. Their folder is in Folders
+	// only when its record has a name.
 	UnknownFolder int `json:"unknown_folder"`
 	Unconfirmed   int `json:"unconfirmed"`
 	Ambiguous     int `json:"ambiguous"`
@@ -144,6 +154,9 @@ type Stats struct {
 	// UnparsedBodies counts the messages with an unparsed body by cause (for
 	// Doctor).
 	UnparsedBodies map[BodyCause]int `json:"-"`
+	// NoClassBodies groups the bodies with the cause BodyNoClass by what
+	// their block holds (for Doctor).
+	NoClassBodies []NoClassBodies `json:"-"`
 	// IndexUnreadable is true when the block index has an unexpected
 	// layout; every message is then unconfirmed.
 	IndexUnreadable bool `json:"index_unreadable,omitempty"`
@@ -386,6 +399,7 @@ func Load(data []byte, file string) (*Store, error) {
 		bodyOf[block] = append(bodyOf[block], id)
 	}
 	bodyRef := make(map[uint64]BodyRef, len(picks)) // without the HTML
+	noClass := map[uint64]NoClassBodies{}
 	frames := map[int64]map[int][]byte{}
 	for block, offs := range need {
 		b, err := hxstore.DecodeAt(data, block)
@@ -395,6 +409,9 @@ func Load(data []byte, file string) (*Store, error) {
 		for _, id := range bodyOf[block] {
 			ref := ParseBody(b.Payload)
 			bodyRef[id] = BodyRef{Kind: ref.Kind, Cause: ref.Cause}
+			if ref.Cause == BodyNoClass {
+				noClass[id] = describeNoClass(b.Payload)
+			}
 		}
 		m := map[int][]byte{}
 		hxstore.ForEachFraming(b.Payload, func(f hxstore.Framing) {
@@ -407,6 +424,7 @@ func Load(data []byte, file string) (*Store, error) {
 	obj := func(block int64, frame int) []byte { return frames[block][frame] }
 
 	s.Stats.UnparsedBodies = map[BodyCause]int{}
+	var classless []NoClassBodies
 	lost := map[uint64]int{} // unknown folder -> messages
 	for id, p := range picks {
 		o := obj(p.block, p.frame)
@@ -435,6 +453,9 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		if m.BodyKind == BodyUnparsed {
 			s.Stats.UnparsedBodies[cmp.Or(bodyRef[id].Cause, BodyNoBlock)]++
+			if d, ok := noClass[id]; ok {
+				classless = append(classless, d)
+			}
 		}
 		s.listed[id] = true
 		if v := binary.LittleEndian.Uint64(o[l.replyTo:]); ids.has(v) && v != id {
@@ -482,7 +503,13 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		s.Messages = append(s.Messages, m)
 	}
-	s.Stats.UnknownFolders = groupUnknown(lost, folderRecs, allRecs, noInbox)
+	s.Stats.NoClassBodies = groupNoClass(classless)
+	refs, err := s.ownerRefs(lost, folderRecs, ownBlock)
+	if err != nil {
+		return nil, err
+	}
+	s.Stats.UnknownFolders = groupUnknown(lost, folderRecs, allRecs, noInbox, refs)
+	s.addNamedFolders(lost, folderRecs)
 	sort.Slice(s.Messages, func(i, j int) bool { return byNumber(s.Messages[i].ID, s.Messages[j].ID) })
 	// Blocks keyed by an item vote for the item's account, like blocks of
 	// its folders and of the root.
@@ -500,15 +527,59 @@ func Load(data []byte, file string) (*Store, error) {
 	return s, nil
 }
 
+// ownerRefs returns, for each owner of the folders in lost that has a
+// readable block, the offsets of the folder references in that block.
+func (s *Store) ownerRefs(lost map[uint64]int, used map[uint64]FolderRecord, ownBlock map[uint64]objVersion) (map[uint64][]int, error) {
+	refs := map[uint64][]int{}
+	for id := range lost {
+		owner := used[id].Owner
+		v, ok := ownBlock[owner]
+		if _, done := refs[owner]; done || !ok {
+			continue
+		}
+		b, err := hxstore.DecodeAt(s.data, v.block)
+		if err != nil {
+			return nil, err
+		}
+		refs[owner] = folderRefs(b.Payload, owner)
+	}
+	return refs, nil
+}
+
+// addNamedFolders adds the folders in lost that have a usable record with a
+// name. Their owner is not a known mail account, so AccountID stays empty,
+// and ParentID is set only when the parent is in Folders too.
+func (s *Store) addNamedFolders(lost map[uint64]int, used map[uint64]FolderRecord) {
+	listed := map[string]bool{}
+	for _, f := range s.Folders {
+		listed[f.ID] = true
+	}
+	first := len(s.Folders)
+	for id := range lost {
+		if r := used[id]; r.Name != "" {
+			s.Folders = append(s.Folders, Folder{ID: hexID(id), ParentID: hexID(r.Parent), Name: r.Name})
+			listed[hexID(id)] = true
+		}
+	}
+	for i := first; i < len(s.Folders); i++ {
+		if !listed[s.Folders[i].ParentID] {
+			s.Folders[i].ParentID = ""
+		}
+	}
+	sort.Slice(s.Folders, func(i, j int) bool { return byNumber(s.Folders[i].ID, s.Folders[j].ID) })
+}
+
 // groupUnknown groups the unknown folders in lost (folder -> messages) by
 // the reason why they are unknown. used holds the folder records with a
-// known parent, and every also those with an unknown parent.
-func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noInbox map[uint64]bool) []UnknownFolders {
+// known parent, and every also those with an unknown parent. refs holds the
+// owners that have a readable block (see ownerRefs).
+func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noInbox map[uint64]bool, refs map[uint64][]int) []UnknownFolders {
 	groups := map[UnknownFolderCause]*UnknownFolders{}
 	owners := map[UnknownFolderCause]map[uint64]bool{}
 	for id, messages := range lost {
 		r, found := every[id]
 		_, usable := used[id]
+		at, ownerFound := refs[r.Owner]
 		cause := UnknownOwner
 		switch {
 		case !found:
@@ -517,6 +588,8 @@ func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noIn
 			cause = UnknownParent
 		case noInbox[r.Owner]:
 			cause = UnknownNoInbox
+		case !ownerFound:
+			cause = UnknownOwnerLost
 		}
 		g := groups[cause]
 		if g == nil {
@@ -525,6 +598,12 @@ func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noIn
 		}
 		g.Folders++
 		g.Messages += messages
+		if usable {
+			g.RefsAt = append(g.RefsAt, at...)
+			if used[id].Name != "" {
+				g.Named++
+			}
+		}
 		if found {
 			owners[cause][r.Owner] = true
 			g.Owners = len(owners[cause])
@@ -535,6 +614,8 @@ func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noIn
 	}
 	out := make([]UnknownFolders, 0, len(groups))
 	for _, g := range groups {
+		slices.Sort(g.RefsAt)
+		g.RefsAt = slices.Compact(g.RefsAt)
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Cause < out[j].Cause })

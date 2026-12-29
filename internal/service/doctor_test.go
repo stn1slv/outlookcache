@@ -162,14 +162,16 @@ func TestDoctorReportsWhyFoldersAndBodiesAreUnknown(t *testing.T) {
 	r := &Report{}
 	r.count(&Snapshot{Store: &store.Store{Stats: store.Stats{
 		UnknownFolder:  3,
-		UnknownFolders: []store.UnknownFolders{{Cause: store.UnknownNoInbox, Owners: 1, Folders: 2, Messages: 3}},
-		UnparsedBodies: map[store.BodyCause]int{store.BodyNoBlock: 3},
+		UnknownFolders: []store.UnknownFolders{{Cause: store.UnknownNoInbox, Owners: 1, Folders: 2, Named: 1, Messages: 3, RefsAt: []int{429, 477}}},
+		UnparsedBodies: map[store.BodyCause]int{store.BodyNoClass: 3},
+		NoClassBodies:  []store.NoClassBodies{{HTML: true, Messages: 3, HeadMin: 300, HeadMax: 400}},
 	}}})
 	folders, err := json.Marshal(r.Folders)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"total":0,"without_name":0,"unnamed_with_messages":0,
-		"unknown":[{"cause":"account_without_inbox","owners":1,"folders":2,"messages":3}]}`, string(folders))
+		"unknown":[{"cause":"account_without_inbox","owners":1,"folders":2,"named":1,"messages":3,"folder_refs_at":[429,477]}]}`, string(folders))
 	messages, err := json.Marshal(r.Messages)
 	require.NoError(t, err)
-	assert.Contains(t, string(messages), `"unparsed_bodies":{"no_block":3}`)
+	assert.Contains(t, string(messages), `"unparsed_bodies":{"no_class":3}`)
+	assert.Contains(t, string(messages), `"no_class_bodies":[{"early_class":false,"html":true,"file":false,"messages":3,"head_min":300,"head_max":400}]`)
 }

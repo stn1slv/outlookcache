@@ -115,24 +115,44 @@ var roleSlots = map[int]string{
 // ok is false unless the Inbox slot holds a folder owned by key; the other
 // roles are then still returned.
 func readRootSlots(p []byte, key uint64) (map[string]uint64, bool) {
-	ref := func(at int) (uint64, bool) {
-		if at+46 > len(p) || binary.LittleEndian.Uint16(p[at:]) != 0x4d || !bytes.Equal(p[at+2:at+10], nineZ[:8]) ||
-			binary.LittleEndian.Uint32(p[at+18:]) != 2 {
-			return 0, false
-		}
-		id := binary.LittleEndian.Uint64(p[at+10:])
-		owner := binary.LittleEndian.Uint64(p[at+22:])
-		return id, owner == key && binary.LittleEndian.Uint64(p[at+30:]) == id &&
-			binary.LittleEndian.Uint64(p[at+38:]) == key
-	}
 	roles := map[string]uint64{}
 	for at, role := range roleSlots {
-		if id, ok := ref(at); ok {
+		if id, ok := folderRefAt(p, at, key); ok {
 			roles[role] = id
 		}
 	}
 	_, ok := roles["inbox"]
 	return roles, ok
+}
+
+// folderRefAt reads the reference at offset at (see readRootSlots) to a
+// folder owned by key.
+func folderRefAt(p []byte, at int, key uint64) (uint64, bool) {
+	if at+46 > len(p) || binary.LittleEndian.Uint16(p[at:]) != 0x4d || !bytes.Equal(p[at+2:at+10], nineZ[:8]) ||
+		binary.LittleEndian.Uint32(p[at+18:]) != 2 {
+		return 0, false
+	}
+	id := binary.LittleEndian.Uint64(p[at+10:])
+	owner := binary.LittleEndian.Uint64(p[at+22:])
+	return id, owner == key && binary.LittleEndian.Uint64(p[at+30:]) == id &&
+		binary.LittleEndian.Uint64(p[at+38:]) == key
+}
+
+// folderRefs returns the offsets of all references to folders owned by key
+// in the unframed head of a block. It is never nil.
+func folderRefs(p []byte, key uint64) []int {
+	hd := headOf(p)
+	at := []int{}
+	for off := 0; ; off++ {
+		k := bytes.Index(hd[off:], recRef)
+		if k < 0 {
+			return at
+		}
+		off += k
+		if _, ok := folderRefAt(hd, off, key); ok {
+			at = append(at, off)
+		}
+	}
 }
 
 var filesS0 = encodeU16("/Files/S0/")

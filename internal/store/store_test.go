@@ -256,25 +256,67 @@ func TestLoadTellsWhyAFolderHasNoName(t *testing.T) {
 func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 	t.Parallel()
 	const root2, folder2, folder3, lost = uint64(0x18760001), uint64(0x18760010), uint64(0x18760011), uint64(0x18999999)
-	record := func(parent, id uint64) []byte {
-		return bytes.ReplaceAll(folderRecord(v118Tail, parent, id, "Old mail"), u64(tRoot), u64(root2))
+	named := func(parent, id uint64, name string) []byte {
+		return bytes.ReplaceAll(folderRecord(v118Tail, parent, id, name), u64(tRoot), u64(root2))
+	}
+	record := func(parent, id uint64) []byte { return named(parent, id, "Old mail") }
+	folder := func(id, parent uint64) Folder {
+		return Folder{ID: hexID(id), ParentID: hexID(parent), Name: "Old mail"}
 	}
 	both := bytes.Join([][]byte{record(root2, folder2), record(root2, folder3)}, nil)
 	deleted, inbox := map[int]uint64{429: folder2}, map[int]uint64{429: folder3, 861: folder2}
 	for name, c := range map[string]struct {
 		slots   map[int]uint64 // standard folders of the second mailbox
 		records []byte
+		noRoot  bool // the block of the second mailbox has another key
 		want    []UnknownFolders
+		listed  []Folder // folders without an account
 	}{
-		"mail account":        {inbox, both, nil},
-		"without inbox":       {deleted, both, []UnknownFolders{{Cause: UnknownNoInbox, Owners: 1, Folders: 2, Messages: 2}}},
-		"no standard folders": {nil, both, []UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Messages: 2}}},
-		"no record": {deleted, record(root2, folder2), []UnknownFolders{
-			{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Messages: 1}, {Cause: UnknownNoRecord, Folders: 1, Messages: 1},
-		}},
-		"unknown parent": {deleted, bytes.Join([][]byte{record(lost, folder2), record(lost, folder3)}, nil), []UnknownFolders{
-			{Cause: UnknownParent, Owners: 1, Folders: 2, Messages: 2},
-		}},
+		"mail account": {inbox, both, false, nil, nil},
+		"without inbox": {
+			deleted, both, false,
+			[]UnknownFolders{{Cause: UnknownNoInbox, Owners: 1, Folders: 2, Named: 2, Messages: 2, RefsAt: []int{429}}},
+			[]Folder{folder(folder2, 0), folder(folder3, 0)},
+		},
+		"no standard folders": {
+			nil, both, false,
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]Folder{folder(folder2, 0), folder(folder3, 0)},
+		},
+		"standard folders at other offsets": {
+			map[int]uint64{437: folder3, 869: folder2},
+			both, false,
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2, RefsAt: []int{437, 869}}},
+			[]Folder{folder(folder2, 0), folder(folder3, 0)},
+		},
+		"owner not found": {
+			inbox, both, true,
+			[]UnknownFolders{{Cause: UnknownOwnerLost, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]Folder{folder(folder2, 0), folder(folder3, 0)},
+		},
+		"parent is listed": {
+			nil, bytes.Join([][]byte{record(root2, folder2), record(folder2, folder3)}, nil), false,
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]Folder{folder(folder2, 0), folder(folder3, folder2)},
+		},
+		"record without a name": {
+			nil, bytes.Join([][]byte{named(root2, folder2, ""), record(folder2, folder3)}, nil), false,
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 1, Messages: 2}},
+			[]Folder{folder(folder3, 0)},
+		},
+		"no record": {
+			deleted, record(root2, folder2), false,
+			[]UnknownFolders{
+				{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Named: 1, Messages: 1, RefsAt: []int{429}},
+				{Cause: UnknownNoRecord, Folders: 1, Messages: 1},
+			},
+			[]Folder{folder(folder2, 0)},
+		},
+		"unknown parent": {
+			deleted, bytes.Join([][]byte{record(lost, folder2), record(lost, folder3)}, nil), false,
+			[]UnknownFolders{{Cause: UnknownParent, Owners: 1, Folders: 2, Messages: 2}},
+			nil,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -282,10 +324,14 @@ func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 			for at, id := range c.slots {
 				copy(head[at:], slotRef(id, root2))
 			}
+			key := root2
+			if c.noRoot {
+				key = 0x18770001
+			}
 			blocks := append(make([][]byte, 0, 5),
 				hxtest.Block(8, tRoot, rootPayloadTail(v118Tail)),
 				hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
-				hxtest.Block(8, root2, bytes.Join([][]byte{
+				hxtest.Block(8, key, bytes.Join([][]byte{
 					head, c.records, make([]byte, 32), framing(root2, 0x02e0, 40, nil), framing(folder2, 0x1e3, 40, nil), framing(folder3, 0x1e3, 40, nil),
 				}, nil)),
 			)
@@ -299,6 +345,17 @@ func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 			require.Len(t, s.Messages, 2)
 			assert.Equal(t, c.want, s.Stats.UnknownFolders)
 			assert.Equal(t, map[BodyCause]int{BodyNoBlock: 2}, s.Stats.UnparsedBodies)
+			assert.Empty(t, s.Stats.NoClassBodies)
+			var listed []Folder
+			for _, f := range s.Folders {
+				if f.AccountID == "" {
+					listed = append(listed, f)
+				}
+			}
+			assert.Equal(t, c.listed, listed)
+			if c.want != nil {
+				assert.Equal(t, 2, s.Stats.UnknownFolder, "messages without an account are counted, also in a listed folder")
+			}
 		})
 	}
 }

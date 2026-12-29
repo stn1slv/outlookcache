@@ -380,7 +380,7 @@ func doctorCommand(g *globals, version string) *cobra.Command {
 		Use:   "doctor",
 		Short: "Check how well this version reads the store, for a bug report",
 		Long: "Check how well this version reads the store and print a report for a bug report.\n" +
-			"The report holds only counts and versions: no mail content, names, addresses, IDs or paths.\n" +
+			"The report holds only counts, sizes, offsets and versions: no mail content, names, addresses, IDs or paths.\n" +
 			"It covers the whole store, so it does not accept --account.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {

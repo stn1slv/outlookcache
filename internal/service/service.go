@@ -240,8 +240,8 @@ func (s *Snapshot) Damaged() int { return len(s.Store.Stats.Damage) }
 // (type 16, see docs/STORAGE.md).
 func (s *Snapshot) Undecoded() int { return s.Store.Stats.UndecodedBlocks }
 
-// UnknownFolder is the number of messages in the store whose folder and
-// account are not known; an account filter leaves them out.
+// UnknownFolder is the number of messages in the store whose folder belongs
+// to no known account; an account filter leaves them out.
 func (s *Snapshot) UnknownFolder() int { return s.Store.Stats.UnknownFolder }
 
 // MessageRow is a message with the name and role of its folder.

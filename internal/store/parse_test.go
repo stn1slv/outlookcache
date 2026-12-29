@@ -251,6 +251,8 @@ func FuzzParsers(f *testing.F) {
 		ParseItemText(b, tItem, tConv)
 		ReadFolderRecords(b)
 		readRootSlots(b, tRoot)
+		folderRefs(b, tRoot)
+		describeNoClass(b)
 		filesDirs(b)
 		hxstore.ForEachFraming(b, func(hxstore.Framing) {})
 	})
