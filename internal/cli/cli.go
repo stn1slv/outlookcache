@@ -180,7 +180,7 @@ func writeJSON(g *globals, snap *service.Snapshot, sum summary, out any) error {
 	}
 	line += fmt.Sprintf(", %d record(s) skipped, %d damaged section(s), %d undecoded block(s)", snap.Skipped(), snap.Damaged(), snap.Undecoded())
 	if n := snap.UnknownFolder(); n > 0 {
-		line += fmt.Sprintf(", %d message(s) in unknown folders", n)
+		line += fmt.Sprintf(", %d message(s) without a known account", n)
 	}
 	if sum.withUnconf {
 		line += fmt.Sprintf(", %d unconfirmed", sum.unconfirmed)

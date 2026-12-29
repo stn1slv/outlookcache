@@ -103,11 +103,13 @@ func TestDescribeNoClass(t *testing.T) {
 		"class in objects": {join(make([]byte, 300), object, class), NoClassBodies{HeadMin: 300, HeadMax: 300}},
 		"HTML in the head": {join(make([]byte, 2000), []byte("<HTML>x</HTML>"), object), NoClassBodies{HTML: true, HeadMin: 2014, HeadMax: 2014}},
 		"HTML in objects":  {join(make([]byte, 300), object, []byte(doc)), NoClassBodies{HTML: true, HeadMin: 300, HeadMax: 300}},
+		"cut HTML":         {join(make([]byte, 300), object, []byte("<html><body>cut")), NoClassBodies{HTML: true, HeadMin: 300, HeadMax: 300}},
+		"UTF-16 HTML":      {join(make([]byte, 300), object, encodeU16("<html>x</html>")), NoClassBodies{HTML: true, HeadMin: 300, HeadMax: 300}},
 		"path of a file":   {join(make([]byte, 300), object, path), NoClassBodies{File: true, HeadMin: 300, HeadMax: 300}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			c.want.Messages = 1
+			c.want.Messages, c.want.BlocksMax = 1, 1
 			assert.Equal(t, BodyNoClass, ParseBody(c.payload).Cause)
 			assert.Equal(t, c.want, describeNoClass(c.payload))
 		})
@@ -118,12 +120,12 @@ func TestGroupNoClass(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, groupNoClass(nil))
 	assert.Equal(t, []NoClassBodies{
-		{Messages: 2, HeadMin: 100, HeadMax: 300},
+		{Messages: 2, BlocksMax: 3, HeadMin: 100, HeadMax: 300},
 		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
 		{EarlyClass: true, Messages: 2, HeadMin: 1900, HeadMax: 2000, ClassMin: 10, ClassMax: 20},
 	}, groupNoClass([]NoClassBodies{
 		{EarlyClass: true, Messages: 1, HeadMin: 2000, HeadMax: 2000, ClassMin: 10, ClassMax: 10},
-		{Messages: 1, HeadMin: 300, HeadMax: 300},
+		{Messages: 1, BlocksMax: 3, HeadMin: 300, HeadMax: 300},
 		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
 		{EarlyClass: true, Messages: 1, HeadMin: 1900, HeadMax: 1900, ClassMin: 20, ClassMax: 20},
 		{Messages: 1, HeadMin: 100, HeadMax: 100},
@@ -142,7 +144,66 @@ func TestLoadDescribesBodiesWithoutClass(t *testing.T) {
 	require.Len(t, s.Messages, 1)
 	assert.Equal(t, BodyUnparsed, s.Messages[0].BodyKind)
 	assert.Equal(t, map[BodyCause]int{BodyNoClass: 1}, s.Stats.UnparsedBodies)
-	assert.Equal(t, []NoClassBodies{{Messages: 1, HeadMin: 300, HeadMax: 300}}, s.Stats.NoClassBodies)
+	assert.Equal(t, []NoClassBodies{{Messages: 1, BlocksMax: 1, HeadMin: 300, HeadMax: 300}}, s.Stats.NoClassBodies)
+}
+
+func TestLoadFindsABodyInAnotherBlock(t *testing.T) {
+	t.Parallel()
+	object := framing(tItem, 0x154, 40, nil)
+	rec := func(html string) []byte {
+		return append(bodyRecord(map[int]uint32{bodyMainAt: uint32(len(html)) | 0x80000000}, []byte(html)), object...)
+	}
+	item := append(make([]byte, 300), itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)...)
+	none := append(bodyRecord(nil), object...) // a record that says that no body is stored
+	type other struct {
+		key     uint64
+		payload []byte
+		direct  bool
+	}
+	first, second := strings.Replace(doc, "<html>", "<html><!--1-->", 1), strings.Replace(doc, "<html>", "<html><!--2-->", 1)
+	for name, c := range map[string]struct {
+		others []other
+		want   string // the body
+		left   []NoClassBodies
+	}{
+		"in no direct slot":     {[]other{{tItem, rec(first), false}}, first, nil},
+		"the last one wins":     {[]other{{tItem, rec(first), false}, {tItem, rec(second), false}}, second, nil},
+		"a direct slot wins":    {[]other{{tItem, rec(first), true}, {tItem, rec(second), false}}, first, nil},
+		"an empty record first": {[]other{{tItem, rec(first), false}, {tItem, none, false}}, first, nil},
+		"of another item":       {[]other{{0x18900009, rec(first), true}}, "", []NoClassBodies{{Messages: 1, BlocksMax: 1, HeadMin: 300, HeadMax: 300}}},
+		"HTML without a class": {
+			[]other{{tItem, append(bytes.Clone(object), first...), false}},
+			"",
+			[]NoClassBodies{{HTML: true, Messages: 1, BlocksMax: 2, HeadMin: 300, HeadMax: 300}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			blocks := [][]byte{
+				hxtest.Block(8, tRoot, rootPayload()), hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)), hxtest.Block(8, tItem, item),
+			}
+			direct := []bool{true, true, true}
+			for _, o := range c.others {
+				blocks, direct = append(blocks, hxtest.Block(8, o.key, o.payload)), append(direct, o.direct)
+			}
+			s, err := Load(hxtest.FileWithIndex(blocks, direct), "t.hxd")
+			require.NoError(t, err)
+			require.Len(t, s.Messages, 1)
+			ref, err := s.Body(s.Messages[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, s.Messages[0].BodyKind, ref.Kind, "Body agrees with BodyKind")
+			assert.Equal(t, c.want, string(ref.HTML))
+			assert.Equal(t, c.left, s.Stats.NoClassBodies)
+			if c.want == "" {
+				assert.Equal(t, BodyUnparsed, ref.Kind)
+				assert.Zero(t, s.Stats.OtherBlockBodies)
+				return
+			}
+			assert.Equal(t, BodyInline, ref.Kind)
+			assert.Equal(t, 1, s.Stats.OtherBlockBodies)
+			assert.Empty(t, s.Stats.UnparsedBodies)
+		})
+	}
 }
 
 func TestStoreBody(t *testing.T) {

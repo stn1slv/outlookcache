@@ -275,39 +275,39 @@ func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 		"mail account": {inbox, both, false, nil, nil},
 		"without inbox": {
 			deleted, both, false,
-			[]UnknownFolders{{Cause: UnknownNoInbox, Owners: 1, Folders: 2, Named: 2, Messages: 2, RefsAt: []int{429}}},
+			[]UnknownFolders{{Cause: UnknownNoInbox, Owners: 1, Folders: 2, Named: 2, Messages: 2, NamedMessages: 2, RefsAt: []int{429}}},
 			[]Folder{folder(folder2, 0), folder(folder3, 0)},
 		},
 		"no standard folders": {
 			nil, both, false,
-			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2, NamedMessages: 2}},
 			[]Folder{folder(folder2, 0), folder(folder3, 0)},
 		},
 		"standard folders at other offsets": {
 			map[int]uint64{437: folder3, 869: folder2},
 			both, false,
-			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2, RefsAt: []int{437, 869}}},
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2, NamedMessages: 2, RefsAt: []int{437, 869}}},
 			[]Folder{folder(folder2, 0), folder(folder3, 0)},
 		},
 		"owner not found": {
 			inbox, both, true,
-			[]UnknownFolders{{Cause: UnknownOwnerLost, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]UnknownFolders{{Cause: UnknownOwnerLost, Owners: 1, Folders: 2, Named: 2, Messages: 2, NamedMessages: 2}},
 			[]Folder{folder(folder2, 0), folder(folder3, 0)},
 		},
 		"parent is listed": {
 			nil, bytes.Join([][]byte{record(root2, folder2), record(folder2, folder3)}, nil), false,
-			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2}},
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 2, Messages: 2, NamedMessages: 2}},
 			[]Folder{folder(folder2, 0), folder(folder3, folder2)},
 		},
 		"record without a name": {
 			nil, bytes.Join([][]byte{named(root2, folder2, ""), record(folder2, folder3)}, nil), false,
-			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 1, Messages: 2}},
+			[]UnknownFolders{{Cause: UnknownOwner, Owners: 1, Folders: 2, Named: 1, Messages: 2, NamedMessages: 1}},
 			[]Folder{folder(folder3, 0)},
 		},
 		"no record": {
 			deleted, record(root2, folder2), false,
 			[]UnknownFolders{
-				{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Named: 1, Messages: 1, RefsAt: []int{429}},
+				{Cause: UnknownNoInbox, Owners: 1, Folders: 1, Named: 1, Messages: 1, NamedMessages: 1, RefsAt: []int{429}},
 				{Cause: UnknownNoRecord, Folders: 1, Messages: 1},
 			},
 			[]Folder{folder(folder2, 0)},
@@ -343,6 +343,11 @@ func TestLoadTellsWhyAFolderIsUnknown(t *testing.T) {
 			s, err := Load(hxtest.FileWithIndex(blocks, []bool{true, true, true, true, true}), "t.hxd")
 			require.NoError(t, err)
 			require.Len(t, s.Messages, 2)
+			for i := range s.Stats.UnknownFolders { // no body in these stores
+				g := &s.Stats.UnknownFolders[i]
+				assert.Equal(t, map[string]int{BodyUnparsed: g.Messages}, g.BodyKinds)
+				g.BodyKinds = nil
+			}
 			assert.Equal(t, c.want, s.Stats.UnknownFolders)
 			assert.Equal(t, map[BodyCause]int{BodyNoBlock: 2}, s.Stats.UnparsedBodies)
 			assert.Empty(t, s.Stats.NoClassBodies)
@@ -599,4 +604,38 @@ func TestDiagnoseCountsLayouts(t *testing.T) {
 		Layouts: map[string]int{"16.115": 1, "16.118": 1}, UnknownLayout: 1,
 		ConversationAt: map[int]int{v118.conv + 8: 1}, TooShort: 1, FolderRecords: 1,
 	}, d)
+}
+
+func TestDiagnoseCountsConversationsLikeItems(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	like := itemPayload(v118, sent, true)
+	copy(like[convAccountAt:], u64(tRoot)) // Load takes it for a conversation
+	conversation := make([]byte, 2000)
+	copy(conversation[convAccountAt-18:], u64(tRoot))
+	root := hxtest.Block(8, tRoot, rootPayloadTail(v118Tail))
+	inbox := hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil))
+	for name, c := range map[string]struct {
+		blocks                   [][]byte
+		conversations, likeItems int
+		messages                 int
+	}{
+		"only the conversation form": {[][]byte{hxtest.Block(8, tItem, like), hxtest.Block(8, tItem, like)}, 2, 1, 0},
+		"also the item form":         {[][]byte{hxtest.Block(8, tItem, like), hxtest.Block(8, tItem, itemPayload(v118, sent, true))}, 1, 0, 1},
+		"a conversation":             {[][]byte{hxtest.Block(8, tConv, framing(tConv, typeMessage, 0, conversation))}, 1, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			blocks := append([][]byte{root, inbox}, c.blocks...)
+			data := hxtest.FileWithIndex(blocks, make([]bool, len(blocks)))
+			d, err := Diagnose(data)
+			require.NoError(t, err)
+			assert.Equal(t, c.conversations, d.Conversations)
+			assert.Equal(t, c.likeItems, d.ConversationsLikeItems)
+			s, err := Load(data, "t.hxd")
+			require.NoError(t, err)
+			assert.Len(t, s.Messages, c.messages)
+			assert.Zero(t, s.Stats.SkippedRecords)
+		})
+	}
 }

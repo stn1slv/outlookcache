@@ -49,7 +49,7 @@ func TestSummaryCountsUnknownFolders(t *testing.T) {
 	var out, errOut bytes.Buffer
 	snap := &service.Snapshot{Store: &store.Store{Stats: store.Stats{UnknownFolder: 3}}}
 	require.NoError(t, writeJSON(&globals{stdout: &out, stderr: &errOut}, snap, summary{}, []int{}))
-	assert.Equal(t, "# 0 result(s), "+stats+", 3 message(s) in unknown folders\n", errOut.String())
+	assert.Equal(t, "# 0 result(s), "+stats+", 3 message(s) without a known account\n", errOut.String())
 }
 
 func TestDoctor(t *testing.T) {

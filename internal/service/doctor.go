@@ -69,6 +69,12 @@ type MessageReport struct {
 	UnparsedBodies map[store.BodyCause]int `json:"unparsed_bodies,omitempty"`
 	// NoClassBodies tells more about the bodies with the cause no_class.
 	NoClassBodies []store.NoClassBodies `json:"no_class_bodies,omitempty"`
+	// OtherBlockBodies counts the bodies that were read from another block
+	// than the one of the current copy of the message.
+	OtherBlockBodies int `json:"other_block_bodies"`
+	// UnparsedRoles counts the messages of the known accounts with an
+	// unparsed body by the role of their folder ("none" without a role).
+	UnparsedRoles map[string]int `json:"unparsed_roles,omitempty"`
 }
 
 // FolderReport counts folders.
@@ -163,13 +169,20 @@ func (r *Report) count(snap *Snapshot) {
 	m := &MessageReport{
 		Total: len(snap.Store.Messages), Skipped: st.SkippedRecords, Unconfirmed: st.Unconfirmed,
 		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{}, UnparsedBodies: st.UnparsedBodies,
-		NoClassBodies: st.NoClassBodies,
+		NoClassBodies: st.NoClassBodies, OtherBlockBodies: st.OtherBlockBodies, UnparsedRoles: map[string]int{},
+	}
+	roles := map[string]string{} // folder -> role
+	for _, folder := range snap.Store.Folders {
+		roles[folder.ID] = folder.Role
 	}
 	hasMail := map[string]bool{}
 	sent := map[string]map[time.Time]int{} // Message-ID -> sent time -> messages
 	for _, msg := range snap.Store.Messages {
 		hasMail[msg.FolderID] = true
 		m.BodyKinds[msg.BodyKind]++
+		if msg.BodyKind == store.BodyUnparsed && msg.AccountID != "" {
+			m.UnparsedRoles[cmp.Or(roles[msg.FolderID], noRole)]++
+		}
 		if msg.MessageID != "" && msg.Sent != nil {
 			if sent[msg.MessageID] == nil {
 				sent[msg.MessageID] = map[time.Time]int{}
@@ -257,8 +270,17 @@ func (r *Report) findProblems() {
 	if m.SharedMessageID*100 > m.Total { // a few can be real
 		r.problem("%d message(s) share a message ID with another message", m.SharedMessageID)
 	}
-	if m.UnknownFolder > 0 {
-		r.problem("%d message(s) are in unknown folders", m.UnknownFolder)
+	named := 0
+	for _, g := range r.Folders.Unknown {
+		named += g.NamedMessages
+	}
+	// These folders are listed, but an account whose standard folders moved
+	// would look the same, so they stay a problem.
+	if named > 0 {
+		r.problem("%d message(s) are in folders without a known account, for example in an online archive", named)
+	}
+	if n := m.UnknownFolder - named; n > 0 {
+		r.problem("%d message(s) are in unknown folders", n)
 	}
 	noName := 0
 	for _, g := range r.Folders.Unnamed {

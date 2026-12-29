@@ -20,6 +20,10 @@ type Diagnosis struct {
 	ConversationAt map[int]int `json:"unknown_layout_conversation_at,omitempty"`
 	// Conversations counts copies in the conversation form.
 	Conversations int `json:"conversations"`
+	// ConversationsLikeItems counts the objects that Load takes for a
+	// conversation, although they also fit an item layout, and that have no
+	// copy in the item form. Such a message would be missing in the lists.
+	ConversationsLikeItems int `json:"conversations_like_items"`
 	// TooShort counts message objects shorter than every known layout.
 	TooShort int `json:"too_short"`
 	// FolderRecords counts the copies of readable folder records.
@@ -35,7 +39,9 @@ func Diagnose(data []byte) (Diagnosis, error) {
 		d.Layouts[l.name] = 0
 	}
 	type copyInfo struct {
+		id      uint64
 		account uint64 // u64 at +32: an ID only in the conversation form
+		folder  uint64 // only with a known layout
 		layout  int
 		convAt  int
 	}
@@ -52,9 +58,11 @@ func Diagnose(data []byte) (Diagnosis, error) {
 				d.TooShort++
 				return
 			}
-			c := copyInfo{account: binary.LittleEndian.Uint64(f.Data[convAccountAt:]), layout: layoutOf(f.Data, f.ID), convAt: -1}
+			c := copyInfo{id: f.ID, account: binary.LittleEndian.Uint64(f.Data[convAccountAt:]), layout: layoutOf(f.Data, f.ID), convAt: -1}
 			if c.layout < 0 {
 				c.convAt = conversationAt(f.Data, f.ID)
+			} else {
+				c.folder = binary.LittleEndian.Uint64(f.Data[layouts[c.layout].folder:])
 			}
 			copies = append(copies, c)
 		})
@@ -63,10 +71,17 @@ func Diagnose(data []byte) (Diagnosis, error) {
 	if err != nil {
 		return Diagnosis{}, err
 	}
+	items, likeItems := map[uint64]bool{}, map[uint64]bool{}
 	for _, c := range copies {
+		if !ids.has(c.account) {
+			items[c.id] = true
+		}
 		switch {
 		case ids.has(c.account):
 			d.Conversations++
+			if c.layout >= 0 && ids.has(c.folder) {
+				likeItems[c.id] = true
+			}
 		case c.layout >= 0:
 			d.Layouts[layouts[c.layout].name]++
 		default:
@@ -74,6 +89,11 @@ func Diagnose(data []byte) (Diagnosis, error) {
 			if c.convAt >= 0 {
 				d.ConversationAt[c.convAt]++
 			}
+		}
+	}
+	for id := range likeItems {
+		if !items[id] {
+			d.ConversationsLikeItems++
 		}
 	}
 	return d, nil

@@ -68,7 +68,7 @@ When folders have no name, `folders.unnamed` in the report groups them by role a
 | `name_not_read` | There is data in the place of the name, but it could not be read. |
 | `name_empty` | Outlook stores the folder without a name. This is normal for an outbox, and on some stores also for an inbox or a drafts folder, so `doctor` does not report it as a problem for a folder with a role. |
 
-When messages are in unknown folders, `folders.unknown` groups these folders by cause and counts the folders, their messages and their different owners (an owner is normally a mail account). `named` counts the folders with a stored name. The causes are:
+When messages are in unknown folders, `folders.unknown` groups these folders by cause and counts the folders, their messages and their different owners (an owner is normally a mail account). `named` and `named_messages` count the folders with a stored name and their messages; these folders are listed by `outlookcache folders`. `body_kinds` counts the messages by the [kind of their body](#honest-output). The causes are:
 
 | Cause | Meaning |
 |---|---|
@@ -80,14 +80,17 @@ When messages are in unknown folders, `folders.unknown` groups these folders by 
 
 `folder_refs_at` lists the places in the main record of the owner that point to a folder. It is left out when there are none. These numbers show if the standard folders are stored at other places than in a normal mail account.
 
-When bodies could not be read, `messages.unparsed_bodies` counts them by cause: `no_block` (no readable block belongs to the message), `no_class` (the block has no item class), `no_file_path` (the body is in a file, but its path could not be read) and `unknown_layout` (all other cases). For `no_class`, `messages.no_class_bodies` tells what these blocks hold:
+When bodies could not be read, `messages.unparsed_bodies` counts them by cause: `no_block` (no readable block belongs to the message), `no_class` (the block has no item class), `no_file_path` (the body is in a file, but its path could not be read) and `unknown_layout` (all other cases). `messages.unparsed_roles` counts these messages by the role of their folder (`none` for a folder without a role), without the messages that have no account.
+
+A message can have several blocks in the store. When the block of its current copy has no item class, the reader looks for the body in the other ones. `messages.other_block_bodies` counts the bodies that were found this way. For the other messages with the cause `no_class`, `messages.no_class_bodies` tells what their blocks hold:
 
 | Field | Meaning |
 |---|---|
 | `early_class` | There is an item class, but earlier than the reader expects it, at `class_min` to `class_max`. |
-| `html` | The block holds the end of an HTML document, so the body is probably stored there. |
-| `file` | The block holds the path of a body file. |
-| `head_min`, `head_max` | The size of the first part of the block, where the body record normally is. The class is never before byte 1893 there, so a smaller head has no body record in a known layout. |
+| `html` | One of the blocks holds the start or the end of an HTML document, so the body is probably stored there. |
+| `file` | One of the blocks holds the path of a body file. |
+| `blocks_max` | The largest number of readable blocks of one message. |
+| `head_min`, `head_max` | The size of the first part of the block of the current copy, where the body record normally is. The class is never before byte 1893 there, so a smaller head has no body record in a known layout. |
 
 These commands print JSON to stdout and a summary to stderr, for example `# 12 result(s), 3 record(s) skipped, 0 damaged section(s), 123 undecoded block(s), 2 unconfirmed`. The values are explained in [Honest output](#honest-output).
 
@@ -176,7 +179,7 @@ The CLI shows the other values in the summary line on stderr. The MCP server ret
 | Damaged sections | `N damaged section(s)` | `damaged_sections` | Blocks in the index that fail their checksum. In MCP this is a list with the `file`, `offset`, `length`, `reason` and `block_type` of each block. |
 | Unindexed damaged blocks | only in the `-v` log | `unindexed_damaged` | Failing blocks without an index entry. Most are old copies. |
 | Undecoded blocks | `N undecoded block(s)` | `undecoded_blocks` | Blocks in a format the reader does not know yet. They may hold recent changes. |
-| Unknown folders | `N message(s) in unknown folders` (only when not zero) | `unknown_folder` | Messages in the store whose folder belongs to no mail account that the reader knows, for example in an online archive. They have no account, so `--account` leaves them out. When the folder has a stored name, `folders` lists it with an empty `account_id`, and the messages show the name. |
+| Unknown folders | `N message(s) without a known account` (only when not zero) | `unknown_folder` | Messages in the store whose folder belongs to no mail account that the reader knows, for example in an online archive. They have no account, so `--account` leaves them out. When the folder has a stored name, `folders` lists it with an empty `account_id`, and the messages show the name. |
 | Unreadable bodies | `N body(ies) could not be searched` (`search --body`) | `unreadable_bodies` | Bodies that could not be read, for example because an EFMData file is missing. `read` and `thread` show the reason in `body.error`. |
 
 In MCP, `partial` is `true` when any of these values except `unconfirmed` is not zero, or when the block index cannot be read. The result may then be incomplete. On a real store, `undecoded_blocks` is usually not zero, so `partial` is usually `true`, and an empty result does not prove that no matching message exists.

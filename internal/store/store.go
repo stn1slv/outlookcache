@@ -91,6 +91,10 @@ type UnknownFolders struct {
 	Folders  int                `json:"folders"`
 	Named    int                `json:"named"` // folders with a stored name; only the ones in Store.Folders
 	Messages int                `json:"messages"`
+	// NamedMessages counts the messages in the folders with a stored name.
+	NamedMessages int `json:"named_messages"`
+	// BodyKinds counts the messages by Message.BodyKind.
+	BodyKinds map[string]int `json:"body_kinds"`
 	// RefsAt holds the offsets of the folder references in the owners'
 	// blocks, in the form of the role slots. In a mail account they include
 	// the offsets of the standard folders.
@@ -157,6 +161,10 @@ type Stats struct {
 	// NoClassBodies groups the bodies with the cause BodyNoClass by what
 	// their block holds (for Doctor).
 	NoClassBodies []NoClassBodies `json:"-"`
+	// OtherBlockBodies counts the bodies that were read from another block
+	// than the one of the current copy, because that one has no body record
+	// (for Doctor).
+	OtherBlockBodies int `json:"-"`
 	// IndexUnreadable is true when the block index has an unexpected
 	// layout; every message is then unconfirmed.
 	IndexUnreadable bool `json:"index_unreadable,omitempty"`
@@ -248,10 +256,12 @@ func Load(data []byte, file string) (*Store, error) {
 	noInbox := map[uint64]bool{}            // objects with standard folders but no Inbox
 	dirVotes := map[uint64]map[string]int{} // block key -> dir -> votes
 	blockKey := map[int64]uint64{}
-	ownBlock := map[uint64]objVersion{} // block key -> its block (direct slot, else last)
+	ownBlock := map[uint64]objVersion{}    // block key -> its block (direct slot, else last)
+	keyBlocks := map[uint64][]objVersion{} // block key -> all its blocks
 	st, damage, err := hxstore.Scan(data, file, func(b hxstore.Block) error {
 		direct := ix.Direct(b.Offset)
 		blockKey[b.Offset] = b.Key
+		keyBlocks[b.Key] = append(keyBlocks[b.Key], objVersion{block: b.Offset, direct: direct})
 		if old, ok := ownBlock[b.Key]; !ok || direct || !old.direct {
 			ownBlock[b.Key] = objVersion{block: b.Offset, direct: direct}
 		}
@@ -422,10 +432,23 @@ func Load(data []byte, file string) (*Store, error) {
 		frames[block] = m
 	}
 	obj := func(block int64, frame int) []byte { return frames[block][frame] }
+	for id, d := range noClass {
+		ref, block, ok, err := otherBody(data, keyBlocks[id], s.bodyBlock[id], &d)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			s.bodyBlock[id], bodyRef[id] = block, BodyRef{Kind: ref.Kind}
+			s.Stats.OtherBlockBodies++
+			delete(noClass, id)
+			continue
+		}
+		noClass[id] = d
+	}
 
 	s.Stats.UnparsedBodies = map[BodyCause]int{}
 	var classless []NoClassBodies
-	lost := map[uint64]int{} // unknown folder -> messages
+	lost := map[uint64]map[string]int{} // unknown folder -> body kind -> messages
 	for id, p := range picks {
 		o := obj(p.block, p.frame)
 		if o == nil {
@@ -493,7 +516,10 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		if m.AccountID == "" {
 			s.Stats.UnknownFolder++
-			lost[p.folder]++
+			if lost[p.folder] == nil {
+				lost[p.folder] = map[string]int{}
+			}
+			lost[p.folder][m.BodyKind]++
 		}
 		if !m.Confirmed {
 			s.Stats.Unconfirmed++
@@ -529,7 +555,7 @@ func Load(data []byte, file string) (*Store, error) {
 
 // ownerRefs returns, for each owner of the folders in lost that has a
 // readable block, the offsets of the folder references in that block.
-func (s *Store) ownerRefs(lost map[uint64]int, used map[uint64]FolderRecord, ownBlock map[uint64]objVersion) (map[uint64][]int, error) {
+func (s *Store) ownerRefs(lost map[uint64]map[string]int, used map[uint64]FolderRecord, ownBlock map[uint64]objVersion) (map[uint64][]int, error) {
 	refs := map[uint64][]int{}
 	for id := range lost {
 		owner := used[id].Owner
@@ -549,7 +575,7 @@ func (s *Store) ownerRefs(lost map[uint64]int, used map[uint64]FolderRecord, own
 // addNamedFolders adds the folders in lost that have a usable record with a
 // name. Their owner is not a known mail account, so AccountID stays empty,
 // and ParentID is set only when the parent is in Folders too.
-func (s *Store) addNamedFolders(lost map[uint64]int, used map[uint64]FolderRecord) {
+func (s *Store) addNamedFolders(lost map[uint64]map[string]int, used map[uint64]FolderRecord) {
 	listed := map[string]bool{}
 	for _, f := range s.Folders {
 		listed[f.ID] = true
@@ -569,14 +595,18 @@ func (s *Store) addNamedFolders(lost map[uint64]int, used map[uint64]FolderRecor
 	sort.Slice(s.Folders, func(i, j int) bool { return byNumber(s.Folders[i].ID, s.Folders[j].ID) })
 }
 
-// groupUnknown groups the unknown folders in lost (folder -> messages) by
+// groupUnknown groups the unknown folders in lost (folder -> body kind -> messages) by
 // the reason why they are unknown. used holds the folder records with a
 // known parent, and every also those with an unknown parent. refs holds the
 // owners that have a readable block (see ownerRefs).
-func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noInbox map[uint64]bool, refs map[uint64][]int) []UnknownFolders {
+func groupUnknown(lost map[uint64]map[string]int, used, every map[uint64]FolderRecord, noInbox map[uint64]bool, refs map[uint64][]int) []UnknownFolders {
 	groups := map[UnknownFolderCause]*UnknownFolders{}
 	owners := map[UnknownFolderCause]map[uint64]bool{}
-	for id, messages := range lost {
+	for id, kinds := range lost {
+		messages := 0
+		for _, n := range kinds {
+			messages += n
+		}
 		r, found := every[id]
 		_, usable := used[id]
 		at, ownerFound := refs[r.Owner]
@@ -593,15 +623,19 @@ func groupUnknown(lost map[uint64]int, used, every map[uint64]FolderRecord, noIn
 		}
 		g := groups[cause]
 		if g == nil {
-			g = &UnknownFolders{Cause: cause}
+			g = &UnknownFolders{Cause: cause, BodyKinds: map[string]int{}}
 			groups[cause], owners[cause] = g, map[uint64]bool{}
 		}
 		g.Folders++
 		g.Messages += messages
+		for kind, n := range kinds {
+			g.BodyKinds[kind] += n
+		}
 		if usable {
 			g.RefsAt = append(g.RefsAt, at...)
 			if used[id].Name != "" {
 				g.Named++
+				g.NamedMessages += messages
 			}
 		}
 		if found {

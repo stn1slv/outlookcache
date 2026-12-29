@@ -92,8 +92,8 @@ func TestFindProblems(t *testing.T) {
 	t.Parallel()
 	r := Report{
 		Store:    StoreReport{DamagedSections: 1, IndexUnreadable: true},
-		Messages: &MessageReport{Total: 100, Skipped: 5, WithoutSender: 6, UnknownFolder: 1, BodyKinds: map[string]int{store.BodyUnparsed: 7}},
-		Folders: &FolderReport{UnnamedWithMail: 9, Unnamed: []UnnamedFolders{
+		Messages: &MessageReport{Total: 100, Skipped: 5, WithoutSender: 6, UnknownFolder: 5, BodyKinds: map[string]int{store.BodyUnparsed: 7}},
+		Folders: &FolderReport{UnnamedWithMail: 9, Unknown: []store.UnknownFolders{{NamedMessages: 4}, {Messages: 1}}, Unnamed: []UnnamedFolders{
 			{Role: "inbox", Cause: store.NameEmpty, WithMessages: true, Count: 4}, // expected, the role is shown
 			{Role: "none", Cause: store.NameEmpty, WithMessages: true, Count: 2},
 			{Role: "inbox", Cause: store.NameNotRead, WithMessages: true, Count: 3},
@@ -103,7 +103,8 @@ func TestFindProblems(t *testing.T) {
 	}
 	r.findProblems()
 	assert.Equal(t, []string{
-		"6 message(s) have no sender", "7 message(s) have a body in an unknown layout", "1 message(s) are in unknown folders",
+		"6 message(s) have no sender", "7 message(s) have a body in an unknown layout",
+		"4 message(s) are in folders without a known account, for example in an online archive", "1 message(s) are in unknown folders",
 		"5 folder(s) with messages have no name", "no account was found", "1 damaged section(s)", "the block index could not be read",
 	}, r.Problems, "5 skipped of 105 are not more than 5%")
 
@@ -162,16 +163,33 @@ func TestDoctorReportsWhyFoldersAndBodiesAreUnknown(t *testing.T) {
 	r := &Report{}
 	r.count(&Snapshot{Store: &store.Store{Stats: store.Stats{
 		UnknownFolder:  3,
-		UnknownFolders: []store.UnknownFolders{{Cause: store.UnknownNoInbox, Owners: 1, Folders: 2, Named: 1, Messages: 3, RefsAt: []int{429, 477}}},
+		UnknownFolders: []store.UnknownFolders{{Cause: store.UnknownNoInbox, Owners: 1, Folders: 2, Named: 1, Messages: 3, NamedMessages: 2, BodyKinds: map[string]int{"unparsed": 3}, RefsAt: []int{429, 477}}},
 		UnparsedBodies: map[store.BodyCause]int{store.BodyNoClass: 3},
-		NoClassBodies:  []store.NoClassBodies{{HTML: true, Messages: 3, HeadMin: 300, HeadMax: 400}},
+		NoClassBodies:  []store.NoClassBodies{{HTML: true, Messages: 3, BlocksMax: 2, HeadMin: 300, HeadMax: 400}},
 	}}})
 	folders, err := json.Marshal(r.Folders)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"total":0,"without_name":0,"unnamed_with_messages":0,
-		"unknown":[{"cause":"account_without_inbox","owners":1,"folders":2,"named":1,"messages":3,"folder_refs_at":[429,477]}]}`, string(folders))
+		"unknown":[{"cause":"account_without_inbox","owners":1,"folders":2,"named":1,"messages":3,"named_messages":2,"body_kinds":{"unparsed":3},"folder_refs_at":[429,477]}]}`, string(folders))
 	messages, err := json.Marshal(r.Messages)
 	require.NoError(t, err)
 	assert.Contains(t, string(messages), `"unparsed_bodies":{"no_class":3}`)
-	assert.Contains(t, string(messages), `"no_class_bodies":[{"early_class":false,"html":true,"file":false,"messages":3,"head_min":300,"head_max":400}]`)
+	assert.Contains(t, string(messages), `"no_class_bodies":[{"early_class":false,"html":true,"file":false,"messages":3,"blocks_max":2,"head_min":300,"head_max":400}]`)
+}
+
+func TestDoctorTellsWhereUnparsedBodiesAre(t *testing.T) {
+	t.Parallel()
+	r := &Report{}
+	r.count(&Snapshot{Store: &store.Store{
+		Folders: []store.Folder{{ID: "1", AccountID: "a", Role: "inbox"}, {ID: "2", AccountID: "a", Name: "Private"}, {ID: "3", Name: "Archive"}},
+		Messages: []store.Message{
+			{AccountID: "a", FolderID: "1", BodyKind: store.BodyUnparsed},
+			{AccountID: "a", FolderID: "1", BodyKind: store.BodyInline},
+			{AccountID: "a", FolderID: "2", BodyKind: store.BodyUnparsed},
+			{FolderID: "3", BodyKind: store.BodyUnparsed},
+		},
+		Stats: store.Stats{OtherBlockBodies: 1},
+	}})
+	assert.Equal(t, map[string]int{"inbox": 1, "none": 1}, r.Messages.UnparsedRoles, "without the messages that have no account")
+	assert.Equal(t, 1, r.Messages.OtherBlockBodies)
 }
