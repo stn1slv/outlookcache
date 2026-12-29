@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -121,15 +122,23 @@ func headOf(payload []byte) []byte {
 // NoClassBodies counts the bodies with the cause BodyNoClass whose blocks
 // hold the same things.
 type NoClassBodies struct {
-	// EarlyClass: there is an item class, but before bodyClassFrom.
+	// EarlyClass: a block of the message has an item class, but only before
+	// bodyClassFrom.
 	EarlyClass bool `json:"early_class"`
-	HTML       bool `json:"html"` // the start or end of an HTML document is somewhere in a block of the message
-	File       bool `json:"file"` // the path of a body file is somewhere in a block of the message
-	Messages   int  `json:"messages"`
+	// HTML: the start or end of an HTML document is somewhere in a block of
+	// the message. A subject or preview with such a tag matches too.
+	HTML     bool `json:"html"`
+	File     bool `json:"file"` // the path of a body file is somewhere in a block of the message
+	Messages int  `json:"messages"`
 	// BlocksMax is the largest number of readable blocks of one message.
 	// All of them are searched.
 	BlocksMax int `json:"blocks_max"`
-	// The smallest and largest size of the head of the block.
+	// OtherBlocks counts the messages with another block that has an item
+	// class but no body that could be read, by what its body record says:
+	// BodyNone or a BodyCause.
+	OtherBlocks map[string]int `json:"other_blocks,omitempty"`
+	// The smallest and largest size of the head of the block of the current
+	// copy.
 	HeadMin int `json:"head_min"`
 	HeadMax int `json:"head_max"`
 	// The smallest and largest offset of the early class.
@@ -162,7 +171,9 @@ func hasHTMLMark(b []byte) bool {
 // when the block of the current copy has no item class: first the blocks in
 // a direct index slot, then the others, the last one in file order first.
 // It returns the first body it can read and its block. ok is false when
-// there is none; d then also tells what the other blocks hold.
+// there is none; d then also tells what the other blocks hold. A record that
+// says that no body is stored does not count as a body: it can be older than
+// the body.
 func otherBody(data []byte, blocks []objVersion, current int64, d *NoClassBodies) (ref BodyRef, block int64, ok bool, err error) {
 	order := slices.Clone(blocks)
 	slices.SortStableFunc(order, func(a, b objVersion) int {
@@ -174,6 +185,7 @@ func otherBody(data []byte, blocks []objVersion, current int64, d *NoClassBodies
 		}
 		return cmp.Compare(b.block, a.block)
 	})
+	says := map[string]int{}
 	for _, v := range order {
 		if v.block == current {
 			continue
@@ -182,11 +194,23 @@ func otherBody(data []byte, blocks []objVersion, current int64, d *NoClassBodies
 		if err != nil {
 			return BodyRef{}, 0, false, err
 		}
-		if ref := ParseBody(b.Payload); ref.Kind == BodyInline || ref.Kind == BodyExternal {
+		ref := ParseBody(b.Payload)
+		if ref.Kind == BodyInline || ref.Kind == BodyExternal {
 			return ref, v.block, true, nil
 		}
 		o := describeNoClass(b.Payload)
 		d.HTML, d.File = d.HTML || o.HTML, d.File || o.File
+		switch {
+		case ref.Cause != BodyNoClass:
+			says[cmp.Or(string(ref.Cause), ref.Kind)] = 1
+		case o.EarlyClass && !d.EarlyClass:
+			d.EarlyClass, d.ClassMin, d.ClassMax = true, o.ClassMin, o.ClassMax
+		case o.EarlyClass:
+			d.ClassMin, d.ClassMax = min(d.ClassMin, o.ClassMin), max(d.ClassMax, o.ClassMax)
+		}
+	}
+	if len(says) > 0 {
+		d.OtherBlocks = says
 	}
 	d.BlocksMax = len(order)
 	return BodyRef{}, 0, false, nil
@@ -200,10 +224,17 @@ func groupNoClass(ds []NoClassBodies) []NoClassBodies {
 			return g.EarlyClass == d.EarlyClass && g.HTML == d.HTML && g.File == d.File
 		})
 		if i < 0 {
+			d.OtherBlocks = maps.Clone(d.OtherBlocks)
 			out = append(out, d)
 			continue
 		}
 		g := &out[i]
+		for says, n := range d.OtherBlocks {
+			if g.OtherBlocks == nil {
+				g.OtherBlocks = map[string]int{}
+			}
+			g.OtherBlocks[says] += n
+		}
 		g.Messages += d.Messages
 		g.BlocksMax = max(g.BlocksMax, d.BlocksMax)
 		g.HeadMin, g.HeadMax = min(g.HeadMin, d.HeadMin), max(g.HeadMax, d.HeadMax)

@@ -23,6 +23,8 @@ type Diagnosis struct {
 	// ConversationsLikeItems counts the objects that Load takes for a
 	// conversation, although they also fit an item layout, and that have no
 	// copy in the item form. Such a message would be missing in the lists.
+	// It is not known if real conversations can match too, so Doctor does
+	// not report it as a problem.
 	ConversationsLikeItems int `json:"conversations_like_items"`
 	// TooShort counts message objects shorter than every known layout.
 	TooShort int `json:"too_short"`

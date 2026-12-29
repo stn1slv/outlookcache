@@ -86,11 +86,14 @@ A message can have several blocks in the store. When the block of its current co
 
 | Field | Meaning |
 |---|---|
-| `early_class` | There is an item class, but earlier than the reader expects it, at `class_min` to `class_max`. |
-| `html` | One of the blocks holds the start or the end of an HTML document, so the body is probably stored there. |
+| `early_class` | One of the blocks has an item class, but earlier than the reader expects it, at `class_min` to `class_max`. |
+| `html` | One of the blocks holds the start or the end of an HTML document, so the body is probably stored there. A subject or preview with such a tag matches too, so a single message proves little. |
 | `file` | One of the blocks holds the path of a body file. |
 | `blocks_max` | The largest number of readable blocks of one message. |
+| `other_blocks` | Messages with another block that has a body record without a readable body, by what the record says: `none` (no body is stored) or a cause from the list above. |
 | `head_min`, `head_max` | The size of the first part of the block of the current copy, where the body record normally is. The class is never before byte 1893 there, so a smaller head has no body record in a known layout. |
+
+`items.conversations_like_items` counts objects that the reader takes for conversations, although they look like messages. Such messages would be missing in the lists. This is not reported as a problem, because it is not known yet if real conversations can match too.
 
 These commands print JSON to stdout and a summary to stderr, for example `# 12 result(s), 3 record(s) skipped, 0 damaged section(s), 123 undecoded block(s), 2 unconfirmed`. The values are explained in [Honest output](#honest-output).
 

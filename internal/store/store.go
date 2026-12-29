@@ -432,19 +432,6 @@ func Load(data []byte, file string) (*Store, error) {
 		frames[block] = m
 	}
 	obj := func(block int64, frame int) []byte { return frames[block][frame] }
-	for id, d := range noClass {
-		ref, block, ok, err := otherBody(data, keyBlocks[id], s.bodyBlock[id], &d)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			s.bodyBlock[id], bodyRef[id] = block, BodyRef{Kind: ref.Kind}
-			s.Stats.OtherBlockBodies++
-			delete(noClass, id)
-			continue
-		}
-		noClass[id] = d
-	}
 
 	s.Stats.UnparsedBodies = map[BodyCause]int{}
 	var classless []NoClassBodies
@@ -461,6 +448,18 @@ func Load(data []byte, file string) (*Store, error) {
 			s.Stats.SkippedRecords++
 			continue
 		}
+		if d, ok := noClass[id]; ok {
+			ref, block, found, err := otherBody(data, keyBlocks[id], s.bodyBlock[id], &d)
+			switch {
+			case err != nil:
+				return nil, err
+			case found:
+				s.bodyBlock[id], bodyRef[id] = block, BodyRef{Kind: ref.Kind}
+				s.Stats.OtherBlockBodies++
+			default:
+				classless = append(classless, d)
+			}
+		}
 		conv := p.conv
 		if !ids.has(conv) {
 			conv = 0
@@ -476,9 +475,6 @@ func Load(data []byte, file string) (*Store, error) {
 		}
 		if m.BodyKind == BodyUnparsed {
 			s.Stats.UnparsedBodies[cmp.Or(bodyRef[id].Cause, BodyNoBlock)]++
-			if d, ok := noClass[id]; ok {
-				classless = append(classless, d)
-			}
 		}
 		s.listed[id] = true
 		if v := binary.LittleEndian.Uint64(o[l.replyTo:]); ids.has(v) && v != id {

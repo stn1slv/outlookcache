@@ -120,7 +120,7 @@ func TestGroupNoClass(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, groupNoClass(nil))
 	assert.Equal(t, []NoClassBodies{
-		{Messages: 2, BlocksMax: 3, HeadMin: 100, HeadMax: 300},
+		{Messages: 2, BlocksMax: 3, HeadMin: 100, HeadMax: 300, OtherBlocks: map[string]int{"none": 1}},
 		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
 		{EarlyClass: true, Messages: 2, HeadMin: 1900, HeadMax: 2000, ClassMin: 10, ClassMax: 20},
 	}, groupNoClass([]NoClassBodies{
@@ -128,7 +128,7 @@ func TestGroupNoClass(t *testing.T) {
 		{Messages: 1, BlocksMax: 3, HeadMin: 300, HeadMax: 300},
 		{HTML: true, Messages: 1, HeadMin: 50, HeadMax: 50},
 		{EarlyClass: true, Messages: 1, HeadMin: 1900, HeadMax: 1900, ClassMin: 20, ClassMax: 20},
-		{Messages: 1, HeadMin: 100, HeadMax: 100},
+		{Messages: 1, HeadMin: 100, HeadMax: 100, OtherBlocks: map[string]int{"none": 1}},
 	}))
 }
 
@@ -155,6 +155,9 @@ func TestLoadFindsABodyInAnotherBlock(t *testing.T) {
 	}
 	item := append(make([]byte, 300), itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)...)
 	none := append(bodyRecord(nil), object...) // a record that says that no body is stored
+	layout := append(bodyRecord(map[int]uint32{bodyMainAt: 0x5d001234}), object...)
+	early := bytes.Join([][]byte{make([]byte, 1500), encodeU16("IPM.Note"), object}, nil)
+	path := encodeU16("/Users/x/Files/S0/2/EFMData/17.dat")
 	type other struct {
 		key     uint64
 		payload []byte
@@ -168,9 +171,25 @@ func TestLoadFindsABodyInAnotherBlock(t *testing.T) {
 	}{
 		"in no direct slot":     {[]other{{tItem, rec(first), false}}, first, nil},
 		"the last one wins":     {[]other{{tItem, rec(first), false}, {tItem, rec(second), false}}, second, nil},
+		"last direct slot wins": {[]other{{tItem, rec(first), true}, {tItem, rec(second), true}}, second, nil},
 		"a direct slot wins":    {[]other{{tItem, rec(first), true}, {tItem, rec(second), false}}, first, nil},
 		"an empty record first": {[]other{{tItem, rec(first), false}, {tItem, none, false}}, first, nil},
 		"of another item":       {[]other{{0x18900009, rec(first), true}}, "", []NoClassBodies{{Messages: 1, BlocksMax: 1, HeadMin: 300, HeadMax: 300}}},
+		"other records": {
+			[]other{{tItem, none, false}, {tItem, none, true}, {tItem, layout, false}},
+			"",
+			[]NoClassBodies{{Messages: 1, BlocksMax: 4, HeadMin: 300, HeadMax: 300, OtherBlocks: map[string]int{"none": 1, "unknown_layout": 1}}},
+		},
+		"early class": {
+			[]other{{tItem, early, false}},
+			"",
+			[]NoClassBodies{{EarlyClass: true, Messages: 1, BlocksMax: 2, HeadMin: 300, HeadMax: 300, ClassMin: 1500, ClassMax: 1500}},
+		},
+		"file path without a class": {
+			[]other{{tItem, append(bytes.Clone(object), path...), false}},
+			"",
+			[]NoClassBodies{{File: true, Messages: 1, BlocksMax: 2, HeadMin: 300, HeadMax: 300}},
+		},
 		"HTML without a class": {
 			[]other{{tItem, append(bytes.Clone(object), first...), false}},
 			"",
@@ -202,6 +221,40 @@ func TestLoadFindsABodyInAnotherBlock(t *testing.T) {
 			assert.Equal(t, BodyInline, ref.Kind)
 			assert.Equal(t, 1, s.Stats.OtherBlockBodies)
 			assert.Empty(t, s.Stats.UnparsedBodies)
+		})
+	}
+}
+
+func TestLoadFindsABodyFileInAnotherBlock(t *testing.T) {
+	t.Parallel()
+	object := framing(tItem, 0x154, 40, nil)
+	path := encodeU16("/Users/x/Files/S0/2/EFMData/17.dat")
+	external := bytes.Join([][]byte{bodyRecord(map[int]uint32{bodyMainAt: 0x82000044}, []byte{0x05, 0}, path, []byte{0, 0}), object}, nil)
+	good := itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)
+	for name, c := range map[string]struct {
+		item                     []byte
+		messages, found, skipped int
+	}{
+		"message":        {good, 1, 1, 0},
+		"skipped record": {bytes.ReplaceAll(good, encodeU16("IPM.Note"), encodeU16("XXX.Note")), 0, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := Load(hxtest.FileWithIndex([][]byte{
+				hxtest.Block(8, tRoot, rootPayload()), hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+				hxtest.Block(8, tItem, append(make([]byte, 300), c.item...)), hxtest.Block(8, tItem, external),
+			}, []bool{true, true, true, false}), "t.hxd")
+			require.NoError(t, err)
+			require.Len(t, s.Messages, c.messages)
+			assert.Equal(t, c.found, s.Stats.OtherBlockBodies, "only listed messages count")
+			assert.Equal(t, c.skipped, s.Stats.SkippedRecords)
+			if c.messages == 0 {
+				return
+			}
+			assert.Equal(t, BodyExternal, s.Messages[0].BodyKind)
+			ref, err := s.Body(s.Messages[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}}, ref)
 		})
 	}
 }
