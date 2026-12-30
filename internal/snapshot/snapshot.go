@@ -67,6 +67,7 @@ func (s *Snapshot) Copy(ctx context.Context, src string) (string, error) {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
+				_ = os.Remove(dst)
 				return "", ctx.Err()
 			case <-time.After(retryPause):
 			}

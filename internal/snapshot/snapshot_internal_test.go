@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,6 +30,26 @@ func TestCopyUnstableSource(t *testing.T) { //nolint:paralleltest // mutates aft
 	require.ErrorIs(t, err, ErrUnstable)
 	assert.Equal(t, Attempts, calls)
 	assert.NoFileExists(t, filepath.Join(s.Dir, "HxStore.hxd"), "a failed copy leaves no file")
+}
+
+func TestCopyCancelledBetweenAttempts(t *testing.T) { //nolint:paralleltest // mutates afterCopy
+	src := filepath.Join(t.TempDir(), "HxStore.hxd")
+	require.NoError(t, os.WriteFile(src, []byte("synthetic"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	afterCopy = func(p string) {
+		next := time.Now().Add(time.Hour)
+		_ = os.Chtimes(p, next, next)
+		cancel()
+	}
+	t.Cleanup(func() { afterCopy = func(string) {} })
+
+	s, err := New()
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	_, err = s.Copy(ctx, src)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NoFileExists(t, filepath.Join(s.Dir, "HxStore.hxd"), "a cancelled copy leaves no file")
 }
 
 func TestCopyRefusesSameName(t *testing.T) {

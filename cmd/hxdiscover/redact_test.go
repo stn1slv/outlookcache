@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,29 @@ func TestMarkerExceptionHidesGluedText(t *testing.T) {
 			assert.NotContains(t, got, secret, "%q -> %q", in, got)
 		}
 		assert.Contains(t, got, "oc-probe-")
+	}
+}
+
+func TestMarkerAfterLettersThatChangeSize(t *testing.T) {
+	t.Parallel()
+	// The lower-case forms of these letters have another UTF-8 length.
+	for _, letter := range []string{"\u023a", "\u0130", "\u212a"} {
+		before := strings.Repeat(letter, 9) + "alice "
+		got := testRedactor().show(before + "oc-probe-1 plain")
+		assert.Equal(t, shape(before)+`+"oc-probe-1 plain"`, got)
+	}
+}
+
+func TestLongMarkerTextIsCut(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{80, 81, 82, 83, 84, 200} {
+		probe := markerPrefix + strings.Repeat("a", n-len(markerPrefix))
+		want := strconv.Quote(probe)
+		if n > 80 {
+			want = strconv.Quote(probe[:80] + "...")
+		}
+		assert.Equal(t, want, testRedactor().show(probe), "%d characters", n)
+		assert.Equal(t, want+"+"+shape("Bob Secret"), testRedactor().show(probe+"Bob Secret"), "%d characters", n)
 	}
 }
 
@@ -114,6 +138,11 @@ func TestTickNoteHidesRecentTimesByDefault(t *testing.T) {
 	assert.Equal(t, "tick(recent)", got)
 	got, _ = redactor{now: now, showTicks: true}.tickNote(b[:])
 	assert.Equal(t, "tick=2026-11-24T20:00:00Z", got)
+	// A future time can belong to a real meeting: never exact.
+	binary.LittleEndian.PutUint64(b[:], uint64(ticksUnixEpoch+now.AddDate(0, 3, 0).Unix()*ticksPerSecond))
+	got, ok = redactor{now: now, showTicks: true}.tickNote(b[:])
+	require.True(t, ok)
+	assert.Equal(t, "tick(future)", got)
 	// The window follows r.now instead of a fixed year.
 	later := now.AddDate(2, 0, 0)
 	binary.LittleEndian.PutUint64(b[:], uint64(ticksUnixEpoch+later.Unix()*ticksPerSecond))

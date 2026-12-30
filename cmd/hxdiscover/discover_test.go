@@ -34,6 +34,14 @@ func TestTreeNamePrintsOnlyWholeSafeNames(t *testing.T) {
 	}
 }
 
+func TestProbeTextPrintsOnlyLowerCaseProbes(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, `"oc-probe-6 fields"`, probeText("oc-probe-6 fields"))
+	for _, real := range []string{"oc-probe-1 Alice Smith", "RE: oc-probe-1 plain", "Budget"} {
+		assert.Equal(t, shape(real), probeText(real))
+	}
+}
+
 func TestNameFindPrintsNoText(t *testing.T) {
 	t.Parallel()
 	frame := bytes.Join([][]byte{
