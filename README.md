@@ -80,9 +80,9 @@ When messages are in unknown folders, `folders.unknown` groups these folders by 
 
 `folder_refs_at` lists the places in the main record of the owner that point to a folder. It is left out when there are none. These numbers show if the standard folders are stored at other places than in a normal mail account.
 
-When bodies could not be read, `messages.unparsed_bodies` counts them by cause: `no_block` (no readable block belongs to the message), `no_class` (the block has no item class), `no_file_path` (the body is in a file, but its path could not be read) and `unknown_layout` (all other cases). `messages.unparsed_roles` counts these messages by the role of their folder (`none` for a folder without a role), without the messages that have no account.
+When bodies could not be read, `messages.unparsed_bodies` counts them by cause: `no_block` (no readable block belongs to the message), `no_class` (the block has no item class, but something in the blocks of the message looks like a body or a body record), `no_file_path` (the body is in a file, but its path could not be read) and `unknown_layout` (all other cases). `messages.unparsed_roles` counts these messages by the role of their folder (`none` for a folder without a role), without the messages that have no account. `messages.not_stored_roles` does the same for the bodies of the kind `not_stored`.
 
-A message can have several blocks in the store. When the block of its current copy has no item class, the reader looks for the body in the other ones. `messages.other_block_bodies` counts the bodies that were found this way. For the other messages with the cause `no_class`, `messages.no_class_bodies` tells what their blocks hold:
+A message can have several blocks in the store. When the block of its current copy has no item class, the reader looks for the body in the other ones. `messages.other_block_bodies` counts the bodies that were found this way. For the other messages without an item class in this block, `messages.no_class_bodies` tells what their blocks hold. When there is no sign of a body in any readable block (`early_class`, `html` and `file` are `false`, and `other_blocks` is missing), the kind of the body is `not_stored`, else `unparsed`:
 
 | Field | Meaning |
 |---|---|
@@ -183,11 +183,18 @@ The CLI shows the other values in the summary line on stderr. The MCP server ret
 | Unindexed damaged blocks | only in the `-v` log | `unindexed_damaged` | Failing blocks without an index entry. Most are old copies. |
 | Undecoded blocks | `N undecoded block(s)` | `undecoded_blocks` | Blocks in a format the reader does not know yet. They may hold recent changes. |
 | Unknown folders | `N message(s) without a known account` (only when not zero) | `unknown_folder` | Messages in the store whose folder belongs to no mail account that the reader knows, for example in an online archive. They have no account, so `--account` leaves them out. When the folder has a stored name, `folders` lists it with an empty `account_id`, and the messages show the name. |
-| Unreadable bodies | `N body(ies) could not be searched` (`search --body`) | `unreadable_bodies` | Bodies that could not be read, for example because an EFMData file is missing. `read` and `thread` show the reason in `body.error`. |
+| Unreadable bodies | `N body(ies) could not be searched` (`search --body`) | `unreadable_bodies` | Bodies that could not be read, for example because an EFMData file is missing or Outlook has not stored the body. `read` and `thread` show the reason in `body.error` or `body.kind`. |
 
 In MCP, `partial` is `true` when any of these values except `unconfirmed` is not zero, or when the block index cannot be read. The result may then be incomplete. On a real store, `undecoded_blocks` is usually not zero, so `partial` is usually `true`, and an empty result does not prove that no matching message exists.
 
-The body of a message has a `kind`: `inline` (stored in the store), `efmdata` (stored in a separate file below `Files/S0/<n>/EFMData`), `none` (only the preview is stored) or `unparsed` (a layout the reader does not know).
+The body of a message has a `kind`: `inline` (stored in the store), `efmdata` (stored in a separate file below `Files/S0/<n>/EFMData`), `none` (the message has a body record, and it says that no body is stored), `not_stored` (no readable block of the message shows a sign of a body, so Outlook has probably not stored it) or `unparsed` (a layout the reader does not know).
+
+`outlookcache` reads only what Outlook has stored on the Mac. Outlook can load the messages of a folder in parts, for example in an online archive, and it can store a message without its body:
+
+- If a folder has fewer messages than in Outlook, scroll to the end of the folder in Outlook.
+- If the body of a message is `not_stored`, open the message in Outlook.
+
+Wait a few minutes in both cases, because Outlook writes to the store with a delay. Outlook can also remove such messages from the store again.
 
 ## How it works
 

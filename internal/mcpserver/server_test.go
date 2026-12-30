@@ -340,4 +340,11 @@ func TestPartialWhenABodyCannotBeRead(t *testing.T) {
 	out = call(t, missing, "search_messages", map[string]any{"query": `"friday at"`, "in_body": true})
 	assert.True(t, out.Partial)
 	assert.Equal(t, 1, out.UnreadableBodies)
+
+	notStored := connect(t, "", func(dir string) {
+		require.NoError(t, hxtest.WriteSampleNotStored(dir, time.Now()))
+	})
+	out = call(t, notStored, "read_message", map[string]any{"id": "18800002"})
+	assert.True(t, out.Partial)
+	assert.Equal(t, 1, out.UnreadableBodies)
 }
