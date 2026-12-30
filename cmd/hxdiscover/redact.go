@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"regexp"
@@ -62,7 +63,7 @@ func checkMarker(m string) (string, error) {
 // show returns s when it is safe to print, otherwise its shape.
 func (r redactor) show(s string) string {
 	if r.marker != "" {
-		if i := strings.Index(strings.ToLower(s), r.marker); i >= 0 {
+		if i := bytes.Index(asciiLower([]byte(s)), []byte(r.marker)); i >= 0 {
 			return r.showMarker(s, i)
 		}
 	}
@@ -114,14 +115,15 @@ func (r redactor) showMarker(s string, i int) string {
 	if j := strings.IndexFunc(tail, func(c rune) bool { return !syntheticRune(c) }); j >= 0 {
 		tail = tail[:j]
 	}
-	if n := []rune(tail); len(n) > 80 {
-		tail = string(n[:80]) + "..."
+	rest := s[i+len(tail):]
+	if len(tail) > 80 { // syntheticRune allows ASCII only
+		tail = tail[:80] + "..."
 	}
 	out := fmt.Sprintf("%q", tail)
 	if i > 0 {
 		out = shape(s[:i]) + "+" + out
 	}
-	if rest := s[i+len(tail):]; rest != "" {
+	if rest != "" {
 		out += "+" + shape(rest)
 	}
 	return out
@@ -192,6 +194,9 @@ func (r redactor) tickNote(b []byte) (string, bool) {
 	t := ticksToTime(v)
 	if r.now.Sub(t) >= 72*time.Hour {
 		return "tick(old)", true
+	}
+	if t.After(r.now) { // for example the time of a real meeting
+		return "tick(future)", true
 	}
 	if r.showTicks {
 		return "tick=" + t.Format(time.RFC3339), true

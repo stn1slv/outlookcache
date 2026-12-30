@@ -87,6 +87,9 @@ func TestMessages(t *testing.T) {
 		{"folder by role", Filter{Folder: "INBOX"}, []string{m1, m2}},
 		{"folder by name", Filter{Folder: "sent items"}, []string{m3}},
 		{"folder by id", Filter{Folder: "18750020"}, []string{m3}},
+		{"folder with spaces around it", Filter{Folder: " Sent Items "}, []string{m3}},
+		{"folder by id in another form", Filter{Folder: " 0x0018750020"}, []string{m3}},
+		{"account by id in another form", Filter{Account: " 0X0018750001", Folder: "inbox"}, []string{m1, m2}},
 		{"unread", Filter{Unread: true}, []string{m1}},
 		{"days", Filter{Days: 1}, []string{m3, m1}},
 		{"days beyond the duration range", Filter{Days: 300000}, []string{m3, m1, m2}},
@@ -117,6 +120,8 @@ func TestMessages(t *testing.T) {
 	}
 	_, err := s.Messages(ctx, Filter{Folder: "nope"}, options)
 	require.ErrorIs(t, err, ErrNotFound)
+	_, err = s.Messages(ctx, Filter{Folder: "  "}, options)
+	require.ErrorIs(t, err, ErrNotFound, "spaces do not mean all folders")
 	_, err = s.Messages(ctx, Filter{Account: "nobody@example.com"}, options)
 	require.ErrorIs(t, err, ErrNotFound)
 	assert.NotContains(t, err.Error(), "nobody", "the error does not repeat the address")
@@ -505,6 +510,20 @@ func TestFolderWithoutNameShowsItsRole(t *testing.T) {
 	assert.Empty(t, s.row(s.Store.Messages[1]).FolderName)
 }
 
+func TestFolderNameWinsOverOtherIDForm(t *testing.T) {
+	t.Parallel()
+	folders := []store.Folder{{ID: "2024"}, {ID: "3", Name: "02024"}, {ID: "4", Name: " Old "}, {ID: "5", Name: "Old"}}
+	s := &Snapshot{Store: &store.Store{Folders: folders}, folders: map[string]store.Folder{}}
+	for _, f := range folders {
+		s.folders[f.ID] = f
+	}
+	for folder, want := range map[string]string{"2024": "2024", "02024": "3", "0x2024": "2024", " old ": "4", "old": "5", "old ": "5"} {
+		got, err := s.folderIDs(folder, "")
+		require.NoError(t, err, folder)
+		assert.Equal(t, map[string]bool{want: true}, got, "%q", folder)
+	}
+}
+
 func TestFolderWithoutAccount(t *testing.T) {
 	t.Parallel()
 	folders := []store.Folder{{ID: "1", AccountID: "a1", Name: "Old mail"}, {ID: "2", Name: "Old mail"}}
@@ -525,5 +544,7 @@ func TestFolderWithoutAccount(t *testing.T) {
 	}
 	_, err := s.Messages(context.Background(), Filter{Account: "a1", Folder: "2"}, Options{})
 	require.ErrorIs(t, err, ErrNotFound, "the folder does not belong to the account")
+	_, err = s.Messages(context.Background(), Filter{Account: "a1", Folder: "0x2"}, Options{})
+	require.ErrorIs(t, err, ErrNotFound, "also with the ID in another form")
 	assert.Equal(t, "Old mail", s.row(s.Store.Messages[1]).FolderName)
 }

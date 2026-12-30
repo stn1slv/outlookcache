@@ -338,6 +338,13 @@ func (s *Snapshot) AccountID(account string) (string, error) {
 			return a.ID, nil
 		}
 	}
+	if id, ok := canonID(account); ok {
+		for _, a := range s.Store.Accounts {
+			if a.ID == id {
+				return a.ID, nil
+			}
+		}
+	}
 	return "", fmt.Errorf("%w: no account with this ID or address (list the accounts to see the valid values)", ErrNotFound)
 }
 
@@ -375,12 +382,32 @@ func (s *Snapshot) Folders(ctx context.Context, account string) ([]FolderRow, er
 }
 
 // folderIDs resolves a folder of the account (all accounts when accountID
-// is ""): a folder ID wins over a role, and a role over a name. The error
-// does not repeat the value.
+// is ""): a folder ID wins over a role, and a role over a name. When nothing
+// matches the value as given, it is tried without the spaces around it and
+// then as an ID in another form (0x prefix, leading zeros). The error does
+// not repeat the value.
 func (s *Snapshot) folderIDs(folder, accountID string) (map[string]bool, error) {
 	if folder == "" {
 		return nil, nil
 	}
+	set := s.findFolders(folder, accountID)
+	if trimmed := strings.TrimSpace(folder); set == nil && trimmed != "" {
+		set = s.findFolders(trimmed, accountID)
+	}
+	if id, ok := canonID(folder); set == nil && ok {
+		if f, known := s.folders[id]; known && (accountID == "" || f.AccountID == accountID) {
+			set = map[string]bool{id: true}
+		}
+	}
+	if set == nil {
+		return nil, fmt.Errorf("%w: no folder with this ID, role or name (list the folders to see the valid values)", ErrNotFound)
+	}
+	return set, nil
+}
+
+// findFolders returns the folders whose ID, else role, else name is folder,
+// ignoring case, or nil.
+func (s *Snapshot) findFolders(folder, accountID string) map[string]bool {
 	want := strings.ToLower(folder)
 	byID, byRole, byName := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, f := range s.Store.Folders {
@@ -398,10 +425,10 @@ func (s *Snapshot) folderIDs(folder, accountID string) (map[string]bool, error) 
 	}
 	for _, set := range []map[string]bool{byID, byRole, byName} {
 		if len(set) > 0 {
-			return set, nil
+			return set
 		}
 	}
-	return nil, fmt.Errorf("%w: no folder with this ID, role or name (list the folders to see the valid values)", ErrNotFound)
+	return nil
 }
 
 func (s *Snapshot) row(m store.Message) MessageRow {

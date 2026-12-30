@@ -111,7 +111,7 @@ var probeFolderName = regexp.MustCompile(`^oc-probe-[a-z0-9-]{1,40}$`)
 // probeText returns a subject quoted when it is a strict probe text
 // (oc-probe- followed by lower-case words), else only its shape.
 func probeText(s string) string {
-	if probeFolderName.MatchString(strings.ReplaceAll(strings.ToLower(s), " ", "-")) {
+	if probeFolderName.MatchString(strings.ReplaceAll(s, " ", "-")) {
 		return fmt.Sprintf("%q", s)
 	}
 	return shape(s)
