@@ -104,7 +104,7 @@ func TestFindProblems(t *testing.T) {
 	r.findProblems()
 	assert.Equal(t, []string{
 		"6 message(s) have no sender", "7 message(s) have a body in an unknown layout",
-		"8 message(s) have no stored body; Outlook stores it when you open the message",
+		"8 message(s) have no stored body; Outlook may store it when you open the message",
 		"4 message(s) are in folders without a known account, for example in an online archive", "1 message(s) are in unknown folders",
 		"5 folder(s) with messages have no name", "no account was found", "1 damaged section(s)", "the block index could not be read",
 	}, r.Problems, "5 skipped of 105 are not more than 5%")
@@ -189,9 +189,11 @@ func TestDoctorTellsWhereUnparsedBodiesAre(t *testing.T) {
 			{AccountID: "a", FolderID: "2", BodyKind: store.BodyUnparsed},
 			{AccountID: "a", FolderID: "1", BodyKind: store.BodyNotStored},
 			{FolderID: "3", BodyKind: store.BodyUnparsed},
+			{FolderID: "3", BodyKind: store.BodyNotStored},
 		},
 		Stats: store.Stats{OtherBlockBodies: 1},
 	}})
 	assert.Equal(t, map[string]int{"inbox": 1, "none": 1}, r.Messages.UnparsedRoles, "without the messages that have no account")
+	assert.Equal(t, map[string]int{"inbox": 1}, r.Messages.NotStoredRoles, "without the messages that have no account")
 	assert.Equal(t, 1, r.Messages.OtherBlockBodies)
 }

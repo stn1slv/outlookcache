@@ -20,8 +20,9 @@ const (
 	BodyExternal = "efmdata"  // HTML in a Files/S0/<dir>/EFMData/<n>.dat file
 	BodyNone     = "none"     // no body stored (preview only)
 	BodyUnparsed = "unparsed" // the body record has a layout the reader does not know
-	// BodyNotStored: no block of the message has a body record or a part of a
-	// body. Outlook stores the body when it shows the message.
+	// BodyNotStored: no readable block of the message shows a sign of a body.
+	// For messages of an online archive, a user saw that Outlook stores the
+	// body after it has shown the message (issue #30).
 	BodyNotStored = "not_stored"
 )
 

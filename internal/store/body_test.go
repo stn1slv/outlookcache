@@ -132,6 +132,22 @@ func TestGroupNoClass(t *testing.T) {
 	}))
 }
 
+func TestLoadKeepsTheSignsOfTheCurrentBlock(t *testing.T) {
+	t.Parallel()
+	item := append(make([]byte, 300), itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)...)
+	for name, sign := range map[string][]byte{"HTML": []byte(doc), "file": encodeU16("/Users/x/Files/S0/2/EFMData/17.dat")} {
+		s, err := Load(hxtest.FileWithIndex([][]byte{
+			hxtest.Block(8, tRoot, rootPayload()), hxtest.Block(8, tInbox, framing(tInbox, 0x1e3, 40, nil)),
+			hxtest.Block(8, tItem, append(bytes.Clone(item), sign...)), // after the head
+			hxtest.Block(8, tItem, make([]byte, 100)),
+		}, []bool{true, true, true, false}), "t.hxd")
+		require.NoError(t, err, name)
+		require.Len(t, s.Messages, 1, name)
+		assert.Equal(t, BodyUnparsed, s.Messages[0].BodyKind, name)
+		assert.Equal(t, 2, s.Stats.NoClassBodies[0].BlocksMax, name)
+	}
+}
+
 func TestLoadDescribesBodiesWithoutClass(t *testing.T) {
 	t.Parallel()
 	item := itemPayload(old, time.Date(2019, 1, 2, 3, 0, 0, 0, time.UTC), true)

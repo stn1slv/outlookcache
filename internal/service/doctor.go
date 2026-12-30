@@ -76,6 +76,8 @@ type MessageReport struct {
 	// UnparsedRoles counts the messages of the known accounts with an
 	// unparsed body by the role of their folder ("none" without a role).
 	UnparsedRoles map[string]int `json:"unparsed_roles,omitempty"`
+	// NotStoredRoles is the same for the body kind not_stored.
+	NotStoredRoles map[string]int `json:"not_stored_roles,omitempty"`
 }
 
 // FolderReport counts folders.
@@ -170,7 +172,7 @@ func (r *Report) count(snap *Snapshot) {
 	m := &MessageReport{
 		Total: len(snap.Store.Messages), Skipped: st.SkippedRecords, Unconfirmed: st.Unconfirmed,
 		Ambiguous: st.Ambiguous, UnknownFolder: st.UnknownFolder, BodyKinds: map[string]int{}, UnparsedBodies: st.UnparsedBodies,
-		NoClassBodies: st.NoClassBodies, OtherBlockBodies: st.OtherBlockBodies, UnparsedRoles: map[string]int{},
+		NoClassBodies: st.NoClassBodies, OtherBlockBodies: st.OtherBlockBodies, UnparsedRoles: map[string]int{}, NotStoredRoles: map[string]int{},
 	}
 	roles := map[string]string{} // folder -> role
 	for _, folder := range snap.Store.Folders {
@@ -181,8 +183,10 @@ func (r *Report) count(snap *Snapshot) {
 	for _, msg := range snap.Store.Messages {
 		hasMail[msg.FolderID] = true
 		m.BodyKinds[msg.BodyKind]++
-		if msg.BodyKind == store.BodyUnparsed && msg.AccountID != "" {
-			m.UnparsedRoles[cmp.Or(roles[msg.FolderID], noRole)]++
+		if byRole := map[string]map[string]int{
+			store.BodyUnparsed: m.UnparsedRoles, store.BodyNotStored: m.NotStoredRoles,
+		}[msg.BodyKind]; byRole != nil && msg.AccountID != "" {
+			byRole[cmp.Or(roles[msg.FolderID], noRole)]++
 		}
 		if msg.MessageID != "" && msg.Sent != nil {
 			if sent[msg.MessageID] == nil {
@@ -242,8 +246,9 @@ func (r *Report) count(snap *Snapshot) {
 }
 
 // findProblems lists the counts that point at a layout this version does
-// not know. A few unreadable records are normal, so most counts matter only
-// when they are more than 5% of the messages.
+// not know, or at data that is not in the store. A few such messages are
+// normal, so most counts matter only when they are more than 5% of the
+// messages.
 func (r *Report) findProblems() {
 	m := r.Messages
 	many := func(n int) bool { return n*20 > m.Total+m.Skipped }
@@ -260,7 +265,7 @@ func (r *Report) findProblems() {
 		{m.WithoutReceived, "message(s) have no received time"},
 		{m.WithoutSent, "message(s) have no sent time"},
 		{m.BodyKinds[store.BodyUnparsed], "message(s) have a body in an unknown layout"},
-		{m.BodyKinds[store.BodyNotStored], "message(s) have no stored body; Outlook stores it when you open the message"},
+		{m.BodyKinds[store.BodyNotStored], "message(s) have no stored body; Outlook may store it when you open the message"},
 	} {
 		if many(c.n) {
 			r.problem("%d %s", c.n, c.what)
