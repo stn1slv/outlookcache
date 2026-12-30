@@ -59,6 +59,20 @@ const (
 	bodySizeMask   = 0xffffff
 )
 
+// More fields of the body record, measured on a store of Outlook 16.115.3.
+const (
+	bodyAfterAt  = -150 // u32: size of a binary field between the class and the text fields, 0 or 16
+	bodyAfterMax = 16
+	// Heads with bodyEarly extra bytes before the class: the fields of the
+	// body record sit bodyEarly bytes earlier.
+	bodyEarly         = 16
+	bodyEarlyAt       = -214 // u32: bodyEarly in such heads
+	bodyEarlyClassAt  = -210 // u32: byte size of the class with its terminator in such heads
+	bodyEarlyMainAt   = bodyMainAt - bodyEarly
+	bodyEarlyPrefixAt = bodyPrefixAt - bodyEarly
+	bodyClassUnits    = 128 // longest item class that is read, in UTF-16 units
+)
+
 // BodyRef is where a message body is stored.
 type BodyRef struct {
 	Kind string
@@ -102,6 +116,9 @@ func ParseBody(payload []byte) BodyRef {
 			}
 		}
 		ref, ok := shiftedBody(hd, cls)
+		if !ok && n != 0 && ref.Kind != BodyUnparsed {
+			ref, ok = earlyBody(hd, cls)
+		}
 		switch {
 		case ok:
 			return ref
@@ -114,6 +131,9 @@ func ParseBody(payload []byte) BodyRef {
 		return externalBody(hd[cls:])
 	case bodyFlagInline:
 		if html := inlineBody(hd, cls, n); html != nil {
+			return BodyRef{Kind: BodyInline, HTML: html}
+		}
+		if html := afterClassBody(hd, cls, n); html != nil {
 			return BodyRef{Kind: BodyInline, HTML: html}
 		}
 	}
@@ -297,6 +317,63 @@ func shiftedBody(hd []byte, cls int) (BodyRef, bool) {
 		}
 	}
 	return BodyRef{}, false
+}
+
+// earlyBody reads a head with bodyEarly extra bytes before the class,
+// marked by the u32 bodyEarly at bodyEarlyAt and by the byte size of the
+// class at bodyEarlyClassAt. Its main field is at bodyEarlyMainAt: flag
+// 0x82 gives the EFMData paths, and with flag 0x80 the body starts right
+// after the class and the field sized at bodyEarlyPrefixAt. A main field of
+// 0 means that no body is stored. It runs only when the flag at bodyMainAt
+// is 0 with a size, and it does not scan for other candidates. ok is false
+// when no body could be read; the result is then BodyUnparsed only for flag
+// 0x82 without a path.
+func earlyBody(hd []byte, cls int) (BodyRef, bool) {
+	u32 := func(at int) uint32 { return binary.LittleEndian.Uint32(hd[cls+at:]) }
+	_, next, ok := utf16At(hd, cls, bodyClassUnits)
+	if !ok || u32(bodyEarlyAt) != bodyEarly || int64(u32(bodyEarlyClassAt)) != int64(next-cls) {
+		return BodyRef{}, false
+	}
+	main := u32(bodyEarlyMainAt)
+	switch main >> 24 {
+	case 0:
+		if main == 0 {
+			return BodyRef{Kind: BodyNone}, true
+		}
+	case bodyFlagFile:
+		ref := externalBody(hd[cls:])
+		return ref, ref.Kind == BodyExternal
+	case bodyFlagInline:
+		pre := u32(bodyEarlyPrefixAt)
+		if pre>>24 != 0 {
+			return BodyRef{}, false
+		}
+		start := next + int(pre)
+		end := start + int(main&bodySizeMask)
+		if end <= len(hd) && isHTMLDoc(hd[start:end]) {
+			return BodyRef{Kind: BodyInline, HTML: hd[start:end]}, true
+		}
+	}
+	return BodyRef{}, false
+}
+
+// afterClassBody reads the n-byte HTML document at the start that the size
+// fields give: the end of the class, plus the binary field sized at
+// bodyAfterAt, plus the field sized at bodyPrefixAt. The binary field has
+// no zero byte before the body, so inlineBody does not find this start. It
+// runs only when inlineBody finds no body, and it does not scan.
+func afterClassBody(hd []byte, cls, n int) []byte {
+	u32 := func(at int) uint32 { return binary.LittleEndian.Uint32(hd[cls+at:]) }
+	_, next, ok := utf16At(hd, cls, bodyClassUnits)
+	after, pre := u32(bodyAfterAt), u32(bodyPrefixAt)
+	if f := pre >> 24; !ok || n == 0 || after > bodyAfterMax || f != 0 && f != bodyFlagInline {
+		return nil
+	}
+	p := next + int(after) + int(pre&bodySizeMask)
+	if p+n <= len(hd) && isHTMLDoc(hd[p:p+n]) {
+		return hd[p : p+n]
+	}
+	return nil
 }
 
 // classAt returns the offset of the first UTF-16 item class ("IPM." or

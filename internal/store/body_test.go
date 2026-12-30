@@ -401,3 +401,79 @@ func TestShiftedBody(t *testing.T) {
 	noPath[bodyMainAt] = 0x1234
 	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyNoFile}, ParseBody(bodyHead(noPath)), "file flag without a path, with a size")
 }
+
+// classRecord is like bodyHead with another item class.
+func classRecord(class string, sizes map[int]uint32, fields ...[]byte) []byte {
+	pre := make([]byte, testClassAt)
+	for at, v := range sizes {
+		binary.LittleEndian.PutUint32(pre[testClassAt+at:], v)
+	}
+	parts := append([][]byte{pre, encodeU16(class), {0, 0}}, fields...)
+	return append(bytes.Join(append(parts, []byte{0, 0}), nil), framing(tItem, typeMessage, 40, nil)...)
+}
+
+func TestEarlyBody(t *testing.T) {
+	t.Parallel()
+	field := append(bytes.Repeat([]byte{0xab}, 20), make([]byte, 16)...) // binary, with zero bytes
+	n := uint32(len(doc)) | 0x80000000
+	early := func(class string, main, prefix uint32) map[int]uint32 {
+		return map[int]uint32{
+			bodyEarlyAt: bodyEarly, bodyEarlyClassAt: uint32(u16Size(class)),
+			bodyEarlyMainAt: main, bodyEarlyPrefixAt: prefix,
+		}
+	}
+	for _, class := range []string{"IPM.Note", "IPM.Schedule.Meeting.Resp.Pos"} {
+		ref := ParseBody(classRecord(class, early(class, n, uint32(len(field))), field, []byte(doc), []byte("tail")))
+		require.Equal(t, BodyInline, ref.Kind, class)
+		assert.Equal(t, doc, string(ref.HTML), class)
+		ref = ParseBody(classRecord(class, early(class, n, 0), []byte(doc)))
+		assert.Equal(t, doc, string(ref.HTML), "%s: body right after the class", class)
+	}
+
+	const note = "IPM.Note"
+	layout := BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}
+	noMarker := early(note, n, uint32(len(field)))
+	delete(noMarker, bodyEarlyAt)
+	assert.Equal(t, layout, ParseBody(classRecord(note, noMarker, field, []byte(doc))), "no marker")
+	otherSize := early(note, n, uint32(len(field)))
+	otherSize[bodyEarlyClassAt]++
+	assert.Equal(t, layout, ParseBody(classRecord(note, otherSize, field, []byte(doc))), "size of another class")
+	assert.Equal(t, layout, ParseBody(classRecord(note, early(note, n, uint32(len(field))-1), field, []byte(doc))), "wrong prefix size")
+	assert.Equal(t, layout, ParseBody(classRecord(note, early(note, n, 0x80000000|uint32(len(field))), field, []byte(doc))), "prefix size with flags")
+	assert.Equal(t, layout, ParseBody(classRecord(note, early(note, n+1, 0), []byte(doc))), "size that is not a document")
+	assert.Equal(t, layout, ParseBody(classRecord(note, early(note, 0x1234, 0), []byte(doc))), "flag 0 with a size")
+	assert.Equal(t, layout, ParseBody(classRecord(note, early(note, 0x5d001234, 0), []byte(doc))), "unknown flags")
+	assert.Equal(t, BodyNone, ParseBody(classRecord(note, early(note, 0, 0))).Kind, "no body stored")
+
+	path := append(encodeU16("/Users/x/Library/Files/S0/2/EFMData/17.dat"), 0, 0)
+	assert.Equal(t, BodyRef{Kind: BodyExternal, Dir: "2", File: []string{"17.dat"}},
+		ParseBody(classRecord(note, early(note, 0x8200003e, 0), []byte{0x05, 0}, path)))
+	assert.Equal(t, BodyRef{Kind: BodyUnparsed, Cause: BodyNoFile}, ParseBody(classRecord(note, early(note, 0x8200003e, 0))), "file flag without a path")
+}
+
+func TestAfterClassBody(t *testing.T) {
+	t.Parallel()
+	bin := bytes.Repeat([]byte{0xab}, bodyAfterMax) // no zero byte before the body
+	frag := []byte("<div>new text</div>")
+	n := uint32(len(doc)) | 0x80000000
+	after := func(size, prefix uint32) map[int]uint32 {
+		return map[int]uint32{bodyMainAt: n, bodySecondAt: n, bodyAfterAt: size, bodyPrefixAt: prefix}
+	}
+	for _, class := range []string{"IPM.Note", "IPM.Schedule.Meeting.Request"} {
+		ref := ParseBody(classRecord(class, after(bodyAfterMax, 0), bin, []byte(doc), []byte(doc)))
+		require.Equal(t, BodyInline, ref.Kind, class)
+		assert.Equal(t, doc, string(ref.HTML), class)
+	}
+	ref := ParseBody(bodyHead(after(bodyAfterMax, uint32(len(frag))), bin, frag, []byte(doc)))
+	assert.Equal(t, doc, string(ref.HTML), "a field before the body")
+
+	layout := BodyRef{Kind: BodyUnparsed, Cause: BodyLayout}
+	assert.Equal(t, layout, ParseBody(bodyHead(after(0, 0), bin, []byte(doc))), "no size of the binary field")
+	assert.Equal(t, layout, ParseBody(bodyHead(after(bodyAfterMax+1, 0), append(bin, 0xab), []byte(doc))), "binary field too long")
+	assert.Equal(t, layout, ParseBody(bodyHead(after(bodyAfterMax, 1), bin, []byte(doc))), "wrong prefix size")
+	assert.Equal(t, layout, ParseBody(bodyHead(after(bodyAfterMax, 0x82000000), bin, []byte(doc))), "prefix size with other flags")
+	// A body that inlineBody finds is taken first.
+	upper := strings.ToUpper(doc)
+	first := ParseBody(bodyHead(after(bodyAfterMax, uint32(len(doc))-bodyAfterMax), []byte(doc), []byte(upper)))
+	assert.Equal(t, doc, string(first.HTML), "the normal body wins")
+}
