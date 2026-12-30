@@ -67,7 +67,8 @@ type MessageReport struct {
 	BodyKinds       map[string]int `json:"body_kinds"`
 	// UnparsedBodies counts the messages with an unparsed body by cause.
 	UnparsedBodies map[store.BodyCause]int `json:"unparsed_bodies,omitempty"`
-	// NoClassBodies tells more about the bodies with the cause no_class.
+	// NoClassBodies tells more about the bodies of the kind not_stored and
+	// the unparsed ones with the cause no_class.
 	NoClassBodies []store.NoClassBodies `json:"no_class_bodies,omitempty"`
 	// OtherBlockBodies counts the bodies that were read from another block
 	// than the one of the current copy of the message.
@@ -259,6 +260,7 @@ func (r *Report) findProblems() {
 		{m.WithoutReceived, "message(s) have no received time"},
 		{m.WithoutSent, "message(s) have no sent time"},
 		{m.BodyKinds[store.BodyUnparsed], "message(s) have a body in an unknown layout"},
+		{m.BodyKinds[store.BodyNotStored], "message(s) have no stored body; Outlook stores it when you open the message"},
 	} {
 		if many(c.n) {
 			r.problem("%d %s", c.n, c.what)

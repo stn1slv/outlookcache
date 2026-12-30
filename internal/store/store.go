@@ -122,8 +122,8 @@ type Message struct {
 	Preview        string       `json:"preview,omitempty"`
 	MessageID      string       `json:"message_id,omitempty"`
 	ItemClass      string       `json:"item_class,omitempty"`
-	// BodyKind says where the body is stored: inline, efmdata, none or
-	// unparsed (see Store.Body).
+	// BodyKind says where the body is stored: inline, efmdata, none,
+	// not_stored or unparsed (see Store.Body).
 	BodyKind string `json:"body_kind"`
 	// Confirmed is true when the chosen copy is in a direct slot of the
 	// block index. An unconfirmed message is usually live (its index entry
@@ -158,8 +158,8 @@ type Stats struct {
 	// UnparsedBodies counts the messages with an unparsed body by cause (for
 	// Doctor).
 	UnparsedBodies map[BodyCause]int `json:"-"`
-	// NoClassBodies groups the bodies with the cause BodyNoClass by what
-	// their block holds (for Doctor).
+	// NoClassBodies groups the messages without an item class in their block
+	// by what their blocks hold (for Doctor).
 	NoClassBodies []NoClassBodies `json:"-"`
 	// OtherBlockBodies counts the bodies that were read from another block
 	// than the one of the current copy, because that one has no body record
@@ -185,6 +185,7 @@ type Store struct {
 	data      []byte
 	bodyBlock map[uint64]int64 // message ID -> block that holds its body record
 	listed    map[uint64]bool  // IDs of the messages in Messages
+	notStored map[uint64]bool  // messages with the body kind BodyNotStored
 }
 
 type objVersion struct {
@@ -237,7 +238,7 @@ func Load(data []byte, file string) (*Store, error) {
 	if !h.Supported() {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedVersion, h.Version)
 	}
-	s := &Store{data: data, bodyBlock: map[uint64]int64{}, listed: map[uint64]bool{}}
+	s := &Store{data: data, bodyBlock: map[uint64]int64{}, listed: map[uint64]bool{}, notStored: map[uint64]bool{}}
 	ix, err := hxstore.ReadIndex(data)
 	switch {
 	case errors.Is(err, hxstore.ErrIndexLayout):
@@ -458,6 +459,9 @@ func Load(data []byte, file string) (*Store, error) {
 				s.Stats.OtherBlockBodies++
 			default:
 				classless = append(classless, d)
+				if d.empty() {
+					s.notStored[id], bodyRef[id] = true, BodyRef{Kind: BodyNotStored}
+				}
 			}
 		}
 		conv := p.conv

@@ -20,7 +20,14 @@ const (
 	BodyExternal = "efmdata"  // HTML in a Files/S0/<dir>/EFMData/<n>.dat file
 	BodyNone     = "none"     // no body stored (preview only)
 	BodyUnparsed = "unparsed" // the body record has a layout the reader does not know
+	// BodyNotStored: no block of the message has a body record or a part of a
+	// body. Outlook stores the body when it shows the message.
+	BodyNotStored = "not_stored"
 )
+
+// BodyMissing reports a kind of body that a message can have in Outlook but
+// that the reader cannot return.
+func BodyMissing(kind string) bool { return kind == BodyUnparsed || kind == BodyNotStored }
 
 // BodyCause is a fixed word for the reason why a body is unparsed.
 type BodyCause string
@@ -119,8 +126,9 @@ func headOf(payload []byte) []byte {
 	return payload[:head]
 }
 
-// NoClassBodies counts the bodies with the cause BodyNoClass whose blocks
-// hold the same things.
+// NoClassBodies counts the messages without an item class in the head of the
+// block of the current copy, whose blocks hold the same things. Their bodies
+// are BodyNotStored, or BodyUnparsed with the cause BodyNoClass.
 type NoClassBodies struct {
 	// EarlyClass: a block of the message has an item class, but only before
 	// bodyClassFrom.
@@ -144,6 +152,11 @@ type NoClassBodies struct {
 	// The smallest and largest offset of the early class.
 	ClassMin int `json:"class_min,omitempty"`
 	ClassMax int `json:"class_max,omitempty"`
+}
+
+// empty reports that no block of the message shows any sign of a body.
+func (d *NoClassBodies) empty() bool {
+	return !d.EarlyClass && !d.HTML && !d.File && len(d.OtherBlocks) == 0
 }
 
 // describeNoClass tells what the block of one body with the cause
@@ -433,6 +446,9 @@ func (s *Store) Body(id string) (BodyRef, error) {
 	}
 	if !s.listed[v] {
 		return BodyRef{}, fmt.Errorf("%w: %q", ErrUnknownMessage, id)
+	}
+	if s.notStored[v] {
+		return BodyRef{Kind: BodyNotStored}, nil
 	}
 	block, ok := s.bodyBlock[v]
 	if !ok {

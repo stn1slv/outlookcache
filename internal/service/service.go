@@ -566,7 +566,7 @@ func (s *Snapshot) Search(ctx context.Context, query string, inBody bool, f Filt
 			return len(missing) == 0, false
 		}
 		b := s.body(m, true, 0)
-		if b.Error != "" || b.Kind == store.BodyUnparsed {
+		if b.Error != "" || store.BodyMissing(b.Kind) {
 			return false, true
 		}
 		return len(missingTerms(strings.ToLower(b.Text), missing)) == 0, false
@@ -591,8 +591,8 @@ func headerText(m store.Message) string {
 
 // Body is the text of a message body.
 type Body struct {
-	// Kind says where the body is stored: inline, efmdata, none or
-	// unparsed.
+	// Kind says where the body is stored: inline, efmdata, none, not_stored
+	// or unparsed.
 	Kind string `json:"kind"`
 	// Source is "inline" or "efmdata:<file>" when a body was read.
 	Source string `json:"source,omitempty"`
@@ -621,7 +621,7 @@ func (s *Snapshot) body(m store.Message, quoted bool, maxContent int) Body {
 		return b
 	}
 	b.Kind = ref.Kind
-	if ref.Kind == store.BodyNone || ref.Kind == store.BodyUnparsed {
+	if ref.Kind == store.BodyNone || store.BodyMissing(ref.Kind) {
 		return b
 	}
 	doc, src, err := body.HTML(ref, s.Profile, 0)

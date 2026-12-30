@@ -7,8 +7,8 @@ import (
 	"github.com/stn1slv/outlookcache/internal/store"
 )
 
-// ErrNoBody reports a message without a readable stored body (kind none or
-// unparsed); its preview may still be available.
+// ErrNoBody reports a message without a readable stored body (kind none,
+// not_stored or unparsed); its preview may still be available.
 var ErrNoBody = errors.New("no stored body")
 
 // HTML returns the HTML of a body reference: inline bytes as they are, or

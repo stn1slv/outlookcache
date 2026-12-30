@@ -26,7 +26,7 @@ func TestHTML(t *testing.T) {
 	assert.Equal(t, page, string(b))
 	assert.Equal(t, "efmdata:7.dat", src)
 
-	for _, kind := range []string{store.BodyNone, store.BodyUnparsed} {
+	for _, kind := range []string{store.BodyNone, store.BodyNotStored, store.BodyUnparsed} {
 		_, _, err = HTML(store.BodyRef{Kind: kind}, dir, 0)
 		require.ErrorIs(t, err, ErrNoBody, kind)
 	}

@@ -224,21 +224,27 @@ func bodyHead(flags uint32, size int, fields ...[]byte) []byte {
 // file of message M2 to dir/Files/S0/<SampleDir>/EFMData. Message times are
 // relative to now.
 func WriteSample(dir string, now time.Time) error {
-	return writeSample(dir, now, outlook118, false)
+	return writeSample(dir, now, outlook118, nil, false)
 }
 
 // WriteSampleOlder writes the sample store in the format of Outlook 16.115.
 func WriteSampleOlder(dir string, now time.Time) error {
-	return writeSample(dir, now, outlook115, false)
+	return writeSample(dir, now, outlook115, nil, false)
 }
 
 // WriteSampleTwoAccounts writes the sample store plus a second account
 // (SampleRoot2) with one message, SampleM4.
 func WriteSampleTwoAccounts(dir string, now time.Time) error {
-	return writeSample(dir, now, outlook118, true)
+	return writeSample(dir, now, outlook118, nil, true)
 }
 
-func writeSample(dir string, now time.Time, l layout, twoAccounts bool) error {
+// WriteSampleNotStored writes the sample store, but the block of message M2
+// has no body record, as for a message that Outlook has not shown yet.
+func WriteSampleNotStored(dir string, now time.Time) error {
+	return writeSample(dir, now, outlook118, func(items []sampleItem) { items[1].head = make([]byte, 300) }, false)
+}
+
+func writeSample(dir string, now time.Time, l layout, edit func([]sampleItem), twoAccounts bool) error {
 	efmPath := "/Users/x/Library/Files/S0/" + SampleDir + "/EFMData/" + SampleEFMFile
 	items := []sampleItem{
 		{
@@ -259,6 +265,9 @@ func writeSample(dir string, now time.Time, l layout, twoAccounts bool) error {
 			subject: "Quarterly numbers", preview: "Thanks, got it.", received: now.Add(-30 * time.Minute),
 			head: bodyHead(0, 0),
 		},
+	}
+	if edit != nil {
+		edit(items)
 	}
 	blocks := make([][]byte, 0, 7+len(items))
 	blocks = append(blocks,

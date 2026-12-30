@@ -215,6 +215,21 @@ func TestMessageBodies(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidArgument)
 }
 
+func TestBodyThatIsNotStoredIsReported(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, hxtest.WriteSampleNotStored(dir, now))
+	s, err := Load(context.Background(), filepath.Join(dir, "HxStore.hxd"), quiet)
+	require.NoError(t, err)
+	d, err := s.Message(context.Background(), m2, "", false, options)
+	require.NoError(t, err)
+	assert.Equal(t, Body{Kind: store.BodyNotStored}, d.Body)
+	l, err := s.Search(context.Background(), `"friday at"`, true, Filter{}, options)
+	require.NoError(t, err)
+	assert.Empty(t, l.Messages)
+	assert.Equal(t, 1, l.UnreadableBodies, "a body that is not stored is counted, not hidden")
+}
+
 func TestMissingEFMDataFileIsReported(t *testing.T) {
 	t.Parallel()
 	s := sample(t)
