@@ -138,7 +138,7 @@ func (r *Report) problem(format string, args ...any) {
 }
 
 func (r *Report) examine(ctx context.Context, path string, logger *slog.Logger) error {
-	path, data, err := readStore(ctx, path)
+	path, data, _, err := readStore(ctx, path)
 	if err != nil {
 		return err
 	}

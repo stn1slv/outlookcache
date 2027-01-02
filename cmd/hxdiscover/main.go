@@ -382,7 +382,7 @@ func load(ctx context.Context, store, file string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = s.Close() }()
-	p, err := s.Copy(ctx, store)
+	p, _, err := s.Copy(ctx, store)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func snap(ctx context.Context, store, out string, w io.Writer) error {
 	}
 	defer func() { _ = s.Close() }()
 	start := time.Now()
-	p, err := s.Copy(ctx, store)
+	p, _, err := s.Copy(ctx, store)
 	if err != nil {
 		return err
 	}

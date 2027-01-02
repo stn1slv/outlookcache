@@ -26,7 +26,7 @@ func TestCopyUnstableSource(t *testing.T) { //nolint:paralleltest // mutates aft
 	s, err := New()
 	require.NoError(t, err)
 	defer func() { _ = s.Close() }()
-	_, err = s.Copy(t.Context(), src)
+	_, _, err = s.Copy(t.Context(), src)
 	require.ErrorIs(t, err, ErrUnstable)
 	assert.Equal(t, Attempts, calls)
 	assert.NoFileExists(t, filepath.Join(s.Dir, "HxStore.hxd"), "a failed copy leaves no file")
@@ -47,7 +47,7 @@ func TestCopyCancelledBetweenAttempts(t *testing.T) { //nolint:paralleltest // m
 	s, err := New()
 	require.NoError(t, err)
 	defer func() { _ = s.Close() }()
-	_, err = s.Copy(ctx, src)
+	_, _, err = s.Copy(ctx, src)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NoFileExists(t, filepath.Join(s.Dir, "HxStore.hxd"), "a cancelled copy leaves no file")
 }
@@ -61,8 +61,8 @@ func TestCopyRefusesSameName(t *testing.T) {
 	s, err := New()
 	require.NoError(t, err)
 	defer func() { _ = s.Close() }()
-	_, err = s.Copy(t.Context(), a)
+	_, _, err = s.Copy(t.Context(), a)
 	require.NoError(t, err)
-	_, err = s.Copy(t.Context(), b)
+	_, _, err = s.Copy(t.Context(), b)
 	require.ErrorIs(t, err, ErrExists)
 }

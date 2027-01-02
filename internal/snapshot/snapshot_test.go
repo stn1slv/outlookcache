@@ -36,7 +36,7 @@ func TestCopyLeavesSourceUntouched(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
-	dst, err := s.Copy(t.Context(), src)
+	dst, _, err := s.Copy(t.Context(), src)
 	require.NoError(t, err)
 	got, err := os.ReadFile(dst)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestCopyCancelled(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = s.Copy(ctx, src)
+	_, _, err = s.Copy(ctx, src)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, s.Close())
 	assert.NoDirExists(t, s.Dir)

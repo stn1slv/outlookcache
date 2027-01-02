@@ -49,6 +49,35 @@ func TestCacheReloads(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreMissing)
 }
 
+func TestCacheKeepsALoadAfterALateChange(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, hxtest.WriteSample(dir, now))
+	path := filepath.Join(dir, "HxStore.hxd")
+	c := NewCache(path, time.Minute, nil)
+	clock := now
+	c.now = func() time.Time { return clock }
+	_, err := c.Snapshot(t.Context())
+	require.NoError(t, err)
+
+	// The file changes after the cache looked at it and before the copy.
+	changed := false
+	c.now = func() time.Time {
+		if !changed {
+			changed = true
+			clock = clock.Add(2 * time.Minute)
+			assert.NoError(t, os.Chtimes(path, now, now.Add(time.Hour)))
+		}
+		return clock
+	}
+	a, err := c.Snapshot(t.Context())
+	require.NoError(t, err)
+	require.True(t, changed)
+	b, err := c.Snapshot(t.Context())
+	require.NoError(t, err)
+	assert.Same(t, a, b, "the copy already holds the change")
+}
+
 func TestCacheLoadsOnceForConcurrentCalls(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
