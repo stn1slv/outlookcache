@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +25,8 @@ func TestRedactorHidesRealText(t *testing.T) {
 		"alice@example.com":                false,
 		"Quarterly report":                 false,
 		"Отчёт за квартал":                 false,
-		"oc-probe-1 plain":                 true,
+		"oc-probe-1":                       true,
+		"oc-probe-1 plain":                 false, // only the label is safe
 		"Inbox":                            true,
 	}
 	for in, printable := range tests {
@@ -58,20 +58,7 @@ func TestMarkerAfterLettersThatChangeSize(t *testing.T) {
 	for _, letter := range []string{"\u023a", "\u0130", "\u212a"} {
 		before := strings.Repeat(letter, 9) + "alice "
 		got := testRedactor().show(before + "oc-probe-1 plain")
-		assert.Equal(t, shape(before)+`+"oc-probe-1 plain"`, got)
-	}
-}
-
-func TestLongMarkerTextIsCut(t *testing.T) {
-	t.Parallel()
-	for _, n := range []int{80, 81, 82, 83, 84, 200} {
-		probe := markerPrefix + strings.Repeat("a", n-len(markerPrefix))
-		want := strconv.Quote(probe)
-		if n > 80 {
-			want = strconv.Quote(probe[:80] + "...")
-		}
-		assert.Equal(t, want, testRedactor().show(probe), "%d characters", n)
-		assert.Equal(t, want+"+"+shape("Bob Secret"), testRedactor().show(probe+"Bob Secret"), "%d characters", n)
+		assert.Equal(t, shape(before)+`+"oc-probe-1"+`+shape(" plain"), got)
 	}
 }
 
@@ -98,15 +85,16 @@ func TestMaskHexHidesTextInAnyScript(t *testing.T) {
 	}
 	for _, sec := range secrets {
 		in := append(append([]byte{0x01, 0x00, 0x00, 0x00}, sec...), 0xff, 0xfe, 0x00, 0x01)
-		got := maskHex(in)
+		got := renderHex(in, payloadMask(in))
 		assert.NotContains(t, got, hex.EncodeToString(sec), "%q leaked", sec)
 		assert.Contains(t, got, "[txt:")
 	}
 	// Binary fields stay readable.
-	assert.Equal(t, "0100000014088200", maskHex([]byte{1, 0, 0, 0, 0x14, 0x08, 0x82, 0}))
+	flags := []byte{1, 0, 0, 0, 0x14, 0x08, 0x82, 0}
+	assert.Equal(t, "0100000014088200", renderHex(flags, payloadMask(flags)))
 	var id [8]byte
 	binary.LittleEndian.PutUint64(id[:], 0x18757bbd)
-	assert.Equal(t, hex.EncodeToString(id[:]), maskHex(id[:]))
+	assert.Equal(t, hex.EncodeToString(id[:]), renderHex(id[:], payloadMask(id[:])))
 }
 
 func TestDumpHidesNonLatinNames(t *testing.T) {
@@ -120,12 +108,12 @@ func TestDumpHidesNonLatinNames(t *testing.T) {
 		encodeU16("oc-probe-9 subject"),
 	}, nil)
 	var out bytes.Buffer
-	dump(&out, testRedactor(), payload, 0, 0)
+	dump(&out, testRedactor(), payload, payloadMask(payload), 0, len(payload), 0)
 	got := out.String()
 	for _, sec := range []string{"Отчёт", "Прізвище", hex.EncodeToString(encodeU16("Отчёт")), hex.EncodeToString([]byte("Ім"))} {
 		assert.NotContains(t, got, sec)
 	}
-	assert.Contains(t, got, "oc-probe-9 subject")
+	assert.Contains(t, got, `"oc-probe-9"+`)
 }
 
 func TestTickNoteHidesRecentTimesByDefault(t *testing.T) {

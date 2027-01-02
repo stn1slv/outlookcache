@@ -153,16 +153,10 @@ func framesIn(data []byte, blockOff int64, w io.Writer) error {
 		found = true
 		p := b.Payload
 		_, _ = fmt.Fprintf(w, "block@%d key=%x type=%d payload=%d\n", b.Offset, b.Key, b.Type, len(p))
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return hxstore.ErrStop
-			}
-			o := off + k
-			off = o + 4
-			_, _ = fmt.Fprintf(w, "  @%d id=%x type=0x%04x size=%d\n", o, binary.LittleEndian.Uint64(p[o+4:]),
-				binary.LittleEndian.Uint16(p[o+12:]), binary.LittleEndian.Uint32(p[o+14:]))
-		}
+		forEachFraming(p, func(o int, id uint64, typ uint16, obj []byte) {
+			_, _ = fmt.Fprintf(w, "  @%d id=%x type=0x%04x size=%d\n", o, id, typ, len(obj))
+		})
+		return hxstore.ErrStop
 	})
 	return blockFound(found, blockOff, err)
 }
@@ -233,7 +227,7 @@ func entryRefs(data []byte, key uint64, w io.Writer) error {
 			}
 			l &^= 0x80000000
 			end := e + 46 + int(l)
-			if l < 2 || end > len(p) {
+			if l < 2 || l > 512 || end > len(p) { // the same limit as in folderEntries
 				continue
 			}
 			var refs []string

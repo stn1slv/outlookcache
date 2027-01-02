@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stn1slv/outlookcache/internal/hxstore"
+	"github.com/stn1slv/outlookcache/internal/store"
 )
 
 // typeSizes prints, for each given type, the number of IDs, the smallest
@@ -93,85 +95,134 @@ func currentC7(data []byte, li liveIndex, conversations bool) (map[uint64]c7copy
 	return out, nil
 }
 
-// probeSubject reports whether obj holds a UTF-16 string that starts with
-// the synthetic marker, optionally after a reply or forward prefix.
-func probeSubject(obj []byte) bool {
-	for _, t := range tokenize(obj) {
-		if t.kind != tokU16 {
-			continue
-		}
-		s := strings.ToLower(t.text)
-		for _, p := range []string{"", "re: ", "fw: ", "fwd: "} {
-			if strings.HasPrefix(s, p+markerPrefix) {
-				return true
-			}
+// isProbeSubject reports whether a subject starts with the synthetic marker,
+// optionally after a reply or forward prefix.
+func isProbeSubject(subject string) bool {
+	s := strings.ToLower(subject)
+	for _, p := range []string{"", "re: ", "fw: ", "fwd: "} {
+		if strings.HasPrefix(s, p+markerPrefix) {
+			return true
 		}
 	}
 	return false
+}
+
+// probeItem reports whether the subject of an item is a probe subject. Other
+// strings of the item do not count: a real mail can quote a probe.
+func probeItem(c c7copy) bool {
+	t, ok := store.ParseItemText(c.obj, c.id, c.conv)
+	return ok && isProbeSubject(t.Subject)
+}
+
+// probeConversation reports whether a conversation has items and all of them
+// are probes. It checks every copy of every 0xc7 object that holds the
+// conversation ID. An object that cannot be read counts as real mail.
+func probeConversation(data []byte, id uint64) (bool, error) {
+	ref := binary.LittleEndian.AppendUint64(nil, id)
+	found, other := false, false
+	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
+		forEachFraming(b.Payload, func(_ int, item uint64, typ uint16, obj []byte) {
+			if typ != 0xc7 || item == id || !bytes.Contains(obj, ref) {
+				return
+			}
+			if probeItem(c7copy{id: item, conv: id, obj: obj}) {
+				found = true
+			} else {
+				other = true
+			}
+		})
+		return nil
+	})
+	return found && !other, err
+}
+
+// probeTarget returns the current copy of the probe with this ID, which is
+// a conversation or an item, and the current copies of the same form.
+func probeTarget(data []byte, target uint64) (c c7copy, cur map[uint64]c7copy, conversation bool, err error) {
+	li, err := readLiveIndex(data)
+	if err != nil {
+		return c, nil, false, err
+	}
+	items, err := currentC7(data, li, false)
+	if err != nil {
+		return c, nil, false, err
+	}
+	convs, err := currentC7(data, li, true)
+	if err != nil {
+		return c, nil, false, err
+	}
+	probe := false
+	c, conversation = convs[target]
+	if conversation {
+		cur = convs
+		if probe, err = probeConversation(data, target); err != nil {
+			return c, nil, false, err
+		}
+	} else {
+		var ok bool
+		if c, ok = items[target]; !ok {
+			return c, nil, false, fmt.Errorf("no current 0xc7 object with id %x", target)
+		}
+		cur, probe = items, probeItem(c)
+	}
+	if !probe {
+		return c, nil, false, errors.New("target is not a probe message (its subject does not start with the oc-probe marker)")
+	}
+	return c, cur, conversation, nil
 }
 
 // byteCandidates compares the current copy of one probe object (0xc7, its
 // subject starts with the marker) with the current copies of all other
 // objects of the same form, and prints offsets where the target differs
 // from a value that at least 80% of at least minSample objects share. At
-// every offset, objects with text there (textMask or a letter/digit UTF-16
+// every offset, objects with text or a time there (payloadMask or a letter/digit UTF-16
 // unit) are left out, so only binary fields are compared.
 func byteCandidates(data []byte, target uint64, limit int, w io.Writer) error {
 	const minSample = 100
-	li, err := readLiveIndex(data)
+	t, cur, conversation, err := probeTarget(data, target)
 	if err != nil {
 		return err
 	}
-	for _, conversations := range []bool{true, false} {
-		cur, err := currentC7(data, li, conversations)
-		if err != nil {
-			return err
+	type masked struct {
+		b []byte
+		m []hidden
+	}
+	// printable reports whether the byte at i may be printed.
+	printable := func(o masked, i int) bool {
+		return o.m[i] == 0 && (i|1 >= len(o.b) || !textUnit(binary.LittleEndian.Uint16(o.b[i&^1:])))
+	}
+	pop := make([]masked, 0, len(cur))
+	for id, c := range cur {
+		if id != target {
+			pop = append(pop, masked{c.obj, c.mask()})
 		}
-		t, ok := cur[target]
-		if !ok {
+	}
+	to := masked{t.obj, t.mask()}
+	_, _ = fmt.Fprintf(w, "target conversation=%t population=%d\n", conversation, len(pop))
+	for i := 0; i < min(limit, len(t.obj)); i++ {
+		if !printable(to, i) {
 			continue
 		}
-		if !probeSubject(t.obj) {
-			return errors.New("target is not a probe message (no subject starting with the oc-probe marker)")
-		}
-		type masked struct {
-			b []byte
-			m []bool
-		}
-		pop := make([]masked, 0, len(cur))
-		for id, c := range cur {
-			if id != target {
-				pop = append(pop, masked{c.obj, textMask(c.obj)})
+		var hist [256]int
+		n := 0
+		for _, o := range pop {
+			if i < len(o.b) && printable(o, i) {
+				hist[o.b[i]]++
+				n++
 			}
 		}
-		tm := textMask(t.obj)
-		_, _ = fmt.Fprintf(w, "target conversation=%t population=%d\n", conversations, len(pop))
-		for i := 0; i < min(limit, len(t.obj)); i++ {
-			if tm[i] || i+1 < len(t.obj) && textUnit(binary.LittleEndian.Uint16(t.obj[i&^1:])) {
-				continue
-			}
-			var hist [256]int
-			n := 0
-			for _, o := range pop {
-				if i < len(o.b) && !o.m[i] && (i|1 >= len(o.b) || !textUnit(binary.LittleEndian.Uint16(o.b[i&^1:]))) {
-					hist[o.b[i]]++
-					n++
-				}
-			}
-			top := 0
-			for v := range hist {
-				if hist[v] > hist[top] {
-					top = v
-				}
-			}
-			if n >= minSample && hist[top]*5 >= n*4 && byte(top) != t.obj[i] {
-				_, _ = fmt.Fprintf(w, "+%d target=%02x majority=%02x share=%.3f n=%d with target value=%d\n",
-					i, t.obj[i], top, float64(hist[top])/float64(n), n, hist[t.obj[i]])
+		top := 0
+		for v := range hist {
+			if hist[v] > hist[top] {
+				top = v
 			}
 		}
-		return nil
+		if n >= minSample && hist[top]*5 >= n*4 && byte(top) != t.obj[i] {
+			_, _ = fmt.Fprintf(w, "+%d target=%02x majority=%02x share=%.3f n=%d with target value=%d\n",
+				i, t.obj[i], top, float64(hist[top])/float64(n), n, hist[t.obj[i]])
+		}
 	}
-	return fmt.Errorf("no current 0xc7 object with id %x", target)
+	return nil
 }
 
 // probeTicks prints the offsets and exact UTC times of u64 values that
@@ -182,36 +233,18 @@ func probeTicks(data []byte, target uint64, showTicks bool, now time.Time, w io.
 	if !showTicks {
 		return errors.New("ticks prints exact times; add -ticks to confirm")
 	}
-	li, err := readLiveIndex(data)
+	c, _, conversation, err := probeTarget(data, target)
 	if err != nil {
 		return err
 	}
-	from, to := now.AddDate(0, 0, -7), now.Add(time.Hour)
-	for _, conversations := range []bool{true, false} {
-		cur, err := currentC7(data, li, conversations)
-		if err != nil {
-			return err
+	from := now.AddDate(0, 0, -7)
+	_, _ = fmt.Fprintf(w, "conversation=%t\n", conversation)
+	for i := range c.obj {
+		if ts, ok := tickAt(c.obj[i:]); ok && ts.After(from) && !ts.After(now) {
+			_, _ = fmt.Fprintf(w, "+%d %s\n", i, ts.Format(time.RFC3339Nano))
 		}
-		c, ok := cur[target]
-		if !ok {
-			continue
-		}
-		if !probeSubject(c.obj) {
-			return errors.New("target is not a probe message (no subject starting with the oc-probe marker); refusing to print times")
-		}
-		_, _ = fmt.Fprintf(w, "conversation=%t\n", conversations)
-		for i := 0; i+8 <= len(c.obj); i++ {
-			v := binary.LittleEndian.Uint64(c.obj[i:])
-			if v < ticksUnixEpoch {
-				continue
-			}
-			if ts := ticksToTime(v); ts.After(from) && ts.Before(to) {
-				_, _ = fmt.Fprintf(w, "+%d %s\n", i, ts.UTC().Format(time.RFC3339Nano))
-			}
-		}
-		return nil
 	}
-	return fmt.Errorf("no current 0xc7 object with id %x", target)
+	return nil
 }
 
 // bytecandLimit bounds the compared prefix of a 0xc7 object: the fixed-layout

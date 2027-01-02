@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 
 	"github.com/stn1slv/outlookcache/internal/hxstore"
 )
@@ -38,7 +39,12 @@ type c7copy struct {
 	block        int64
 	key          uint64
 	obj          []byte
+	payload      []byte // the whole payload of the block; obj starts at at
+	at           int
 }
+
+// mask returns the part of the payload mask for obj.
+func (c c7copy) mask() []hidden { return payloadMask(c.payload)[c.at : c.at+len(c.obj)] }
 
 // forEachFraming calls fn for every object framing in p (see
 // hxstore.ForEachFraming).
@@ -46,12 +52,28 @@ func forEachFraming(p []byte, fn func(o int, id uint64, typ uint16, obj []byte))
 	hxstore.ForEachFraming(p, func(f hxstore.Framing) { fn(f.Offset, f.ID, f.Type, f.Data) })
 }
 
+// framings returns every object framing in p, in file order.
+func framings(p []byte) []hxstore.Framing {
+	var out []hxstore.Framing
+	hxstore.ForEachFraming(p, func(f hxstore.Framing) { out = append(out, f) })
+	return out
+}
+
+// framingAt returns the framing that holds the bytes at:end.
+func framingAt(frames []hxstore.Framing, at, end int) (hxstore.Framing, bool) {
+	i := sort.Search(len(frames), func(i int) bool { return frames[i].Offset > at }) - 1
+	if i < 0 || end > frames[i].Offset+len(frames[i].Data) {
+		return hxstore.Framing{}, false
+	}
+	return frames[i], true
+}
+
 // scanConversations calls fn for every conversation-form 0xc7 copy (account ID at
 // +32, length >= 1800). folderOK is false for the other layout that has no
 // folder ID at +1166.
 func scanConversations(data []byte, fn func(c c7copy, folderOK bool)) (hxstore.Stats, error) {
 	st, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		forEachFraming(b.Payload, func(_ int, id uint64, typ uint16, obj []byte) {
+		forEachFraming(b.Payload, func(o int, id uint64, typ uint16, obj []byte) {
 			if typ != 0xc7 || len(obj) < msgMinLen || !isID(binary.LittleEndian.Uint64(obj[msgAccountAt:])) {
 				return
 			}
@@ -59,7 +81,7 @@ func scanConversations(data []byte, fn func(c c7copy, folderOK bool)) (hxstore.S
 			copy(sb[:6], obj[msgStampAt:])
 			c := c7copy{
 				id: id, stamp: binary.LittleEndian.Uint64(sb[:]), status: obj[msgStatusAt], flag: obj[msgFlagAt],
-				folder: binary.LittleEndian.Uint64(obj[msgFolderAt:]), block: b.Offset, key: b.Key, obj: obj,
+				folder: binary.LittleEndian.Uint64(obj[msgFolderAt:]), block: b.Offset, key: b.Key, obj: obj, payload: b.Payload, at: o,
 			}
 			fn(c, isID(c.folder))
 		})

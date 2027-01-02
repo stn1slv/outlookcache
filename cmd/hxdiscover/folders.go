@@ -15,25 +15,12 @@ func frames(data []byte, marker string, w io.Writer) error {
 	needle := encodeU16(marker)
 	counts := map[string]int{}
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		p := b.Payload
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return nil
+		forEachFraming(b.Payload, func(_ int, id uint64, typ uint16, obj []byte) {
+			if m := bytes.Index(asciiLower(obj), needle); m >= 0 {
+				counts[fmt.Sprintf("id=%x type=0x%04x size=%d marker+%d", id, typ, len(obj), m)]++
 			}
-			o := off + k
-			off = o + 4
-			n := int(binary.LittleEndian.Uint32(p[o+14:]))
-			if n <= 0 || o+n > len(p) {
-				continue
-			}
-			m := bytes.Index(asciiLower(p[o:o+n]), needle)
-			if m < 0 {
-				continue
-			}
-			counts[fmt.Sprintf("id=%x type=0x%04x size=%d marker+%d", binary.LittleEndian.Uint64(p[o+4:]),
-				binary.LittleEndian.Uint16(p[o+12:]), n, m)]++
-		}
+		})
+		return nil
 	})
 	printCounts(w, "framings containing marker", counts)
 	return err
@@ -44,19 +31,10 @@ func frames(data []byte, marker string, w io.Writer) error {
 func folderObjects(data []byte, r redactor, w io.Writer) error {
 	counts := map[string]int{}
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		p := b.Payload
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return nil
+		forEachFraming(b.Payload, func(_ int, owner uint64, typ uint16, obj []byte) {
+			if typ != 0x1e4 {
+				return
 			}
-			o := off + k
-			off = o + 4
-			n := int(binary.LittleEndian.Uint32(p[o+14:]))
-			if binary.LittleEndian.Uint16(p[o+12:]) != 0x1e4 || n <= 0 || o+n > len(p) {
-				continue
-			}
-			obj := p[o : o+n]
 			var refs []string
 			for i := 18; i+8 <= len(obj) && len(refs) < 8; i++ {
 				v := binary.LittleEndian.Uint64(obj[i:])
@@ -72,8 +50,9 @@ func folderObjects(data []byte, r redactor, w io.Writer) error {
 					break
 				}
 			}
-			counts[fmt.Sprintf("owner=%x size=%d name=%s refs=%v", binary.LittleEndian.Uint64(obj[4:]), n, name, refs)]++
-		}
+			counts[fmt.Sprintf("owner=%x size=%d name=%s refs=%v", owner, len(obj), name, refs)]++
+		})
+		return nil
 	})
 	printCounts(w, "0x1e4 objects", counts)
 	return err
@@ -170,23 +149,18 @@ func framesByID(data []byte, id uint64, w io.Writer) error {
 func dumpObject(data []byte, r redactor, id uint64, typ uint16, w io.Writer) error {
 	done := false
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		p := b.Payload
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return nil
+		forEachFraming(b.Payload, func(o int, fid uint64, ftyp uint16, obj []byte) {
+			if done || fid != id || ftyp != typ {
+				return
 			}
-			o := off + k
-			off = o + 4
-			n := int(binary.LittleEndian.Uint32(p[o+14:]))
-			if binary.LittleEndian.Uint64(p[o+4:]) != id || binary.LittleEndian.Uint16(p[o+12:]) != typ || o+n > len(p) {
-				continue
-			}
-			_, _ = fmt.Fprintf(w, "=== block@%d size=%d\n", b.Offset, n)
-			dump(w, r, p[o:o+n], 0, 0)
+			_, _ = fmt.Fprintf(w, "=== block@%d size=%d\n", b.Offset, len(obj))
+			dump(w, r, b.Payload, payloadMask(b.Payload), o, o+len(obj), o)
 			done = true
+		})
+		if done {
 			return hxstore.ErrStop
 		}
+		return nil
 	})
 	if !done {
 		_, _ = fmt.Fprintln(w, "not found")

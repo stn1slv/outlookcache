@@ -86,7 +86,7 @@ func probeLengths(data []byte, target uint64, w io.Writer) error {
 		return err
 	}
 	it, ok := cur[target]
-	if !ok || !probeSubject(it.obj) {
+	if !ok || !probeItem(it) {
 		return fmt.Errorf("no current probe item %x", target)
 	}
 	var anchor []byte

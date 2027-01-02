@@ -238,7 +238,7 @@ func textCheck(data []byte, w io.Writer) error {
 				c["resolved: "+f]++
 			}
 		}
-		if probeSubject(it.obj) {
+		if isProbeSubject(t.Subject) {
 			_, _ = fmt.Fprintf(w, "probe item %x subject=%s senderAddr=%t senderName=%t messageID=%t preview=%t\n",
 				it.id, probeText(t.Subject), t.SenderAddr != "", t.SenderName != "", t.MessageID != "", t.Preview != "")
 		}

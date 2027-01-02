@@ -15,7 +15,7 @@ var probeFileName = regexp.MustCompile(`^oc-probe-[a-z0-9-]{1,40}(\[[0-9]{1,12}\
 // attachmentCheck groups the 0x168 objects by owning item and prints
 // counts: items with the has-attachments flag and how many of them have a
 // named attachment object (store.ParseAttachment), plus the size field
-// range. It prints names and sizes only for strict probe names.
+// range. It prints sizes and redacted names (probeText) only for probe names.
 func attachmentCheck(data []byte, w io.Writer) error {
 	li, err := readLiveIndex(data)
 	if err != nil {
@@ -57,7 +57,7 @@ func attachmentCheck(data []byte, w io.Writer) error {
 				c["size field: larger"]++
 			}
 			if probeFileName.MatchString(a.Name) {
-				probe = append(probe, fmt.Sprintf("%q size=%d", a.Name, size))
+				probe = append(probe, fmt.Sprintf("%s size=%d", probeText(a.Name), size))
 			}
 		}
 		c[fmt.Sprintf("flag=%t, copies with a file name: %t", flag, named > 0)]++

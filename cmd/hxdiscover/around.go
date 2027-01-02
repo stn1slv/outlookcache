@@ -21,6 +21,7 @@ func around(data []byte, r redactor, v uint64, key keyFilter, before, after, max
 		if !key.match(b.Key) {
 			return nil
 		}
+		var mask []hidden // only for blocks with a hit
 		for off := 0; shown < maxHits; {
 			k := bytes.Index(p[off:], pat[:])
 			if k < 0 {
@@ -32,9 +33,12 @@ func around(data []byte, r redactor, v uint64, key keyFilter, before, after, max
 				continue
 			}
 			shown++
+			if mask == nil {
+				mask = payloadMask(p)
+			}
 			_, _ = fmt.Fprintf(w, "\n=== block@%d key=%x hit@%d\n", b.Offset, b.Key, at)
 			lo, hi := max(0, at-before), min(len(p), at+after)
-			dump(w, r, p[lo:hi], lo, at)
+			dump(w, r, p, mask, lo, hi, at)
 		}
 		if shown >= maxHits {
 			return hxstore.ErrStop

@@ -73,6 +73,10 @@ func main() {
 	}
 }
 
+// maxSpan is the largest useful distance in a payload, which is at most
+// 32 MiB. It keeps sums of offsets far from an overflow.
+const maxSpan = 32 << 20
+
 // needsProfile lists the commands that use the profile folder even with
 // -file.
 var needsProfile = map[string]bool{"snap": true, "quotecheck": true, "efmcheck": true, "storecheck": true}
@@ -112,6 +116,7 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 	if *before < 0 || *after < 0 || *maxHits < 0 {
 		return errors.New("-before, -after and -max must not be negative")
 	}
+	*before, *after = min(*before, maxSpan), min(*after, maxSpan)
 	now := time.Now()
 	probeRedactor := redactor{marker: markerPrefix, now: now, showTicks: *showTicks}
 
@@ -512,6 +517,7 @@ func find(data []byte, r redactor, before, after, maxHits int, blockOff int64, w
 			return nil
 		}
 		low := asciiLower(b.Payload)
+		var mask []hidden // only for blocks with a shown hit
 		for ni, nd := range needles {
 			for off := 0; ; {
 				k := bytes.Index(low[off:], nd)
@@ -525,10 +531,13 @@ func find(data []byte, r redactor, before, after, maxHits int, blockOff int64, w
 					continue
 				}
 				shown++
+				if mask == nil {
+					mask = payloadMask(b.Payload)
+				}
 				enc := [...]string{tokU16, tokU8}[ni]
 				_, _ = fmt.Fprintf(w, "\n=== hit %d: block@%d type=%d payload_len=%d marker@%d (%s)\n", shown, b.Offset, b.Type, len(b.Payload), hit, enc)
 				lo, hi := max(0, hit-before), min(len(b.Payload), hit+after)
-				dump(w, r, b.Payload[lo:hi], lo, hit)
+				dump(w, r, b.Payload, mask, lo, hi, hit)
 			}
 		}
 		return nil
@@ -537,36 +546,25 @@ func find(data []byte, r redactor, before, after, maxHits int, blockOff int64, w
 	return err
 }
 
-func dump(w io.Writer, r redactor, span []byte, base, hit int) {
-	for _, t := range tokenize(span) {
-		off := base + t.off
-		rel := off - hit
+// dump prints p[lo:hi] as redacted text and masked hex, with offsets
+// relative to hit. p is the whole payload and mask its payloadMask.
+func dump(w io.Writer, r redactor, p []byte, mask []hidden, lo, hi, hit int) {
+	for _, t := range tokenize(p[lo:hi]) {
+		off := lo + t.off
 		switch t.kind {
 		case tokU16, tokU8:
-			_, _ = fmt.Fprintf(w, "%+6d %s %s\n", rel, t.kind, r.show(t.text))
+			_, _ = fmt.Fprintf(w, "%+6d %s %s\n", off-hit, t.kind, r.show(t.text))
 		default:
-			dumpBinary(w, r, t.raw, rel)
+			dumpBinary(w, r, p, mask, off, off+len(t.raw), hit)
 		}
 	}
 }
 
-// dumpBinary prints a binary gap as hex, 32 bytes per line, with every span
-// that decodes as text masked.
-func dumpBinary(w io.Writer, r redactor, raw []byte, rel int) {
-	mask := textMask(raw)
-	for i := 0; i < len(raw); i += 32 {
-		end := min(len(raw), i+32)
-		var notes []string
-		for j := i; j < end; j++ {
-			if n, ok := r.tickNote(raw[j:]); ok {
-				notes = append(notes, fmt.Sprintf("+%d:%s", j-i, n))
-			}
-		}
-		line := fmt.Sprintf("%+6d bin %s", rel+i, renderHex(raw[i:end], mask[i:end]))
-		if len(notes) > 0 {
-			line += "  " + strings.Join(notes, " ")
-		}
-		_, _ = fmt.Fprintln(w, line)
+// dumpBinary prints the binary gap p[lo:hi] as masked hex, 32 bytes per line.
+func dumpBinary(w io.Writer, r redactor, p []byte, mask []hidden, lo, hi, hit int) {
+	for i := lo; i < hi; i += 32 {
+		end := min(hi, i+32)
+		_, _ = fmt.Fprintf(w, "%+6d bin %s%s\n", i-hit, renderHex(p[i:end], mask[i:end]), r.tickNotes(p, i, i, end))
 	}
 }
 
