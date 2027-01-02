@@ -141,7 +141,7 @@ type Snapshot struct {
 // and decodes it. The original file is only opened for reading. A nil
 // logger logs nothing.
 func Load(ctx context.Context, path string, logger *slog.Logger) (*Snapshot, error) {
-	path, data, err := readStore(ctx, path)
+	path, data, _, err := readStore(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -149,29 +149,29 @@ func Load(ctx context.Context, path string, logger *slog.Logger) (*Snapshot, err
 }
 
 // readStore returns the path of the store (the default profile when path is
-// "") and the content of a copy of it.
-func readStore(ctx context.Context, path string) (string, []byte, error) {
+// ""), the content of a copy of it, and the state of the file at the copy.
+func readStore(ctx context.Context, path string) (string, []byte, os.FileInfo, error) {
 	if path == "" {
 		p, err := DefaultStorePath()
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 		path = p
 	}
 	if _, err := os.Stat(path); err != nil {
-		return "", nil, storeError(path, err)
+		return "", nil, nil, storeError(path, err)
 	}
-	data, err := copyAndRead(ctx, path)
+	data, info, err := copyAndRead(ctx, path)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
-			return "", nil, storeError(path, err)
+			return "", nil, nil, storeError(path, err)
 		}
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return path, data, nil
+	return path, data, info, nil
 }
 
 // decode decodes the content of the store at path.
@@ -213,21 +213,22 @@ func storeError(path string, err error) error {
 	}
 }
 
-func copyAndRead(ctx context.Context, path string) (data []byte, err error) {
+func copyAndRead(ctx context.Context, path string) (data []byte, info os.FileInfo, err error) {
 	tmp, err := snapshot.New()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() {
 		if cerr := tmp.Close(); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("remove temporary copy: %w", cerr))
 		}
 	}()
-	cp, err := tmp.Copy(ctx, path)
+	cp, info, err := tmp.Copy(ctx, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return os.ReadFile(cp)
+	data, err = os.ReadFile(cp)
+	return data, info, err
 }
 
 // Skipped is the number of records the reader could not decode.
@@ -498,7 +499,7 @@ func matchAll(ctx context.Context, ms []store.Message, match matcher, workers in
 // one batch of messages at a time, so with a limit a costly match runs for
 // at most one batch more than needed.
 func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, match matcher) (List, error) {
-	if err := f.validate(); err != nil {
+	if err := errors.Join(f.validate(), opts.validate()); err != nil {
 		return List{}, err
 	}
 	accountID, err := s.AccountID(f.Account)
@@ -530,8 +531,9 @@ func (s *Snapshot) selectMessages(ctx context.Context, f Filter, opts Options, m
 			f.Unread && m.Read,
 			f.ConfirmedOnly && !m.Confirmed,
 			after != nil && !newer(*after, m),
-			!since.IsZero() && When(m).Before(since),
-			!until.IsZero() && (When(m).IsZero() || !When(m).Before(until)),
+			(since != nil || until != nil) && When(m).IsZero(), // in no date range
+			since != nil && When(m).Before(*since),
+			until != nil && !When(m).Before(*until),
 			from != "" && !sentBy(m, from),
 			wantType != "" && typeOf(m.ItemClass) != wantType:
 			continue

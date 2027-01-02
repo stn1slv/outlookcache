@@ -53,73 +53,78 @@ func (s *Snapshot) Close() error {
 }
 
 // Copy copies src into the snapshot folder under its base name and returns
-// the path of the copy. It opens src read-only and compares size and mtime
-// of the open file before and after the copy; when they change it tries
-// again, up to Attempts times. Even a stable copy can mix blocks written at
-// different moments, because Outlook rewrites the file in place: the
-// per-block checksums catch a torn block, not a mix of valid blocks.
-func (s *Snapshot) Copy(ctx context.Context, src string) (string, error) {
+// the path of the copy and the state of src that it holds. It opens src
+// read-only and compares size and mtime of the open file before and after
+// the copy; when they change it tries again, up to Attempts times. Even a
+// stable copy can mix blocks written at different moments, because Outlook
+// rewrites the file in place: the per-block checksums catch a torn block,
+// not a mix of valid blocks.
+func (s *Snapshot) Copy(ctx context.Context, src string) (string, os.FileInfo, error) {
 	dst := filepath.Join(s.Dir, filepath.Base(src))
 	if _, err := os.Lstat(dst); err == nil {
-		return "", fmt.Errorf("%w: %s", ErrExists, filepath.Base(src))
+		return "", nil, fmt.Errorf("%w: %s", ErrExists, filepath.Base(src))
 	}
 	for attempt := range Attempts {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
 				_ = os.Remove(dst)
-				return "", ctx.Err()
+				return "", nil, ctx.Err()
 			case <-time.After(retryPause):
 			}
 		}
-		stable, err := copyFile(ctx, src, dst)
+		info, err := copyFile(ctx, src, dst)
 		if err != nil {
 			_ = os.Remove(dst)
-			return "", err
+			return "", nil, err
 		}
-		if stable {
-			return dst, nil
+		if info != nil {
+			return dst, info, nil
 		}
 	}
 	_ = os.Remove(dst)
-	return "", fmt.Errorf("%w: %s", ErrUnstable, src)
+	return "", nil, fmt.Errorf("%w: %s", ErrUnstable, src)
 }
 
 func same(a, b os.FileInfo) bool {
 	return a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// copyFile copies src to dst and reports whether src stayed unchanged.
-func copyFile(ctx context.Context, src, dst string) (bool, error) {
+// copyFile copies src to dst and returns the state of src, or nil when src
+// changed during the copy.
+func copyFile(ctx context.Context, src, dst string) (os.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return nil, err
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return false, fmt.Errorf("open source: %w", err)
+		return nil, fmt.Errorf("open source: %w", err)
 	}
 	defer func() { _ = in.Close() }() // read-only: a close error loses nothing
 	before, err := in.Stat()
 	if err != nil {
-		return false, fmt.Errorf("stat source: %w", err)
+		return nil, fmt.Errorf("stat source: %w", err)
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return false, fmt.Errorf("create copy: %w", err)
+		return nil, fmt.Errorf("create copy: %w", err)
 	}
 	if _, err := io.Copy(out, ctxReader{ctx, in}); err != nil {
 		_ = out.Close()
-		return false, fmt.Errorf("copy %s: %w", filepath.Base(src), err)
+		return nil, fmt.Errorf("copy %s: %w", filepath.Base(src), err)
 	}
 	if err := out.Close(); err != nil {
-		return false, fmt.Errorf("close copy: %w", err)
+		return nil, fmt.Errorf("close copy: %w", err)
 	}
 	afterCopy(src)
 	after, err := in.Stat()
 	if err != nil {
-		return false, fmt.Errorf("stat source: %w", err)
+		return nil, fmt.Errorf("stat source: %w", err)
 	}
-	return same(before, after), nil
+	if !same(before, after) {
+		return nil, nil
+	}
+	return after, nil
 }
 
 // ctxReader stops a long copy when the context is cancelled.

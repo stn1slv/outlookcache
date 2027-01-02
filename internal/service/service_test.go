@@ -421,11 +421,27 @@ func TestFilterDaysUseTheLocalZone(t *testing.T) {
 	assert.True(t, until.Equal(time.Date(2026, 11, 25, 22, 0, 0, 0, time.UTC)))
 
 	s := &Snapshot{Store: &store.Store{Messages: []store.Message{{ID: "a1"}}}}
-	for _, f := range []Filter{{Since: "2026-11-25"}, {Until: "2026-11-25"}} {
+	for _, f := range []Filter{{Since: "2026-11-25"}, {Until: "2026-11-25"}, {Since: "0001-01-01T00:00:00Z"}, {Days: 1_000_000}} {
 		l, err := s.Messages(context.Background(), f, options)
 		require.NoError(t, err)
 		assert.Empty(t, l.Messages, "a message without a time is in no date range")
 	}
+}
+
+func TestFilterUntilTheZeroTime(t *testing.T) {
+	t.Parallel()
+	l, err := sample(t).Messages(context.Background(), Filter{Until: "0001-01-01T00:00:00Z"}, options)
+	require.NoError(t, err)
+	assert.Empty(t, l.Messages, "the zero time is a limit too")
+}
+
+func TestListsCheckTheOptions(t *testing.T) {
+	t.Parallel()
+	s, bad := sample(t), Options{MaxContent: -1}
+	_, err := s.Messages(context.Background(), Filter{}, bad)
+	require.ErrorIs(t, err, ErrInvalidArgument)
+	_, err = s.Search(context.Background(), "lunch", false, Filter{}, bad)
+	require.ErrorIs(t, err, ErrInvalidArgument)
 }
 
 func TestTypeOf(t *testing.T) {

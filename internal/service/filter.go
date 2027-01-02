@@ -31,8 +31,9 @@ func typeOf(class string) string {
 func (f Filter) messageType() string { return strings.ToLower(strings.TrimSpace(f.Type)) }
 
 // dateRange returns the times that the date fields of the filter allow:
-// from since on and before until. A zero time means no limit.
-func (f Filter) dateRange(now time.Time) (since, until time.Time, err error) {
+// from since on and before until. nil means no limit: the zero time is a
+// limit that a caller can ask for.
+func (f Filter) dateRange(now time.Time) (since, until *time.Time, err error) {
 	if since, _, err = parseDate("since", f.Since, now.Location()); err != nil {
 		return since, until, err
 	}
@@ -41,33 +42,34 @@ func (f Filter) dateRange(now time.Time) (since, until time.Time, err error) {
 		return since, until, err
 	}
 	if day {
-		until = until.AddDate(0, 0, 1) // the whole day is included
+		next := until.AddDate(0, 0, 1) // the whole day is included
+		until = &next
 	}
-	if !since.IsZero() && !until.IsZero() && !since.Before(until) {
+	if since != nil && until != nil && !since.Before(*until) {
 		return since, until, fmt.Errorf("%w: since must be before until", ErrInvalidArgument)
 	}
 	if f.Days > 0 {
-		if t := now.AddDate(0, 0, -f.Days); t.After(since) {
-			since = t
+		if t := now.AddDate(0, 0, -f.Days); since == nil || t.After(*since) {
+			since = &t
 		}
 	}
 	return since, until, nil
 }
 
 // parseDate reads a day (2026-12-23, in the zone loc) or an RFC 3339 time.
-// day is true for a day.
-func parseDate(name, s string, loc *time.Location) (t time.Time, day bool, err error) {
+// day is true for a day. An empty text gives nil.
+func parseDate(name, s string, loc *time.Location) (t *time.Time, day bool, err error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return time.Time{}, false, nil
+		return nil, false, nil
 	}
 	if t, err := time.ParseInLocation(time.DateOnly, s, loc); err == nil {
-		return t, true, nil
+		return &t, true, nil
 	}
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, false, nil
+		return &t, false, nil
 	}
-	return time.Time{}, false, fmt.Errorf("%w: %s must be a day such as 2026-12-23 or a time such as 2026-12-23T09:00:00Z", ErrInvalidArgument, name)
+	return nil, false, fmt.Errorf("%w: %s must be a day such as 2026-12-23 or a time such as 2026-12-23T09:00:00Z", ErrInvalidArgument, name)
 }
 
 // sentBy reports whether the sender's name or address contains text, which

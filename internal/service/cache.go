@@ -51,27 +51,25 @@ func (c *Cache) Snapshot(ctx context.Context) (*Snapshot, error) {
 		}
 		path = p
 	}
-	sig := signature(path)
-	if sig != "" {
-		sig = path + "|" + sig // the default path can change between loads
-	}
-	if c.snap != nil && sig != "" && sig == c.sig && c.now().Sub(c.loaded) < c.ttl {
+	if st, err := os.Stat(path); err == nil && c.snap != nil && signature(path, st) == c.sig && c.now().Sub(c.loaded) < c.ttl {
 		return c.snap, nil
 	}
-	snap, err := Load(ctx, path, c.logger)
+	// The signature comes from the copy: the file can change between the
+	// check above and the copy.
+	path, data, info, err := readStore(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	c.snap, c.sig, c.loaded = snap, sig, c.now()
+	snap, err := decode(data, path, c.logger)
+	if err != nil {
+		return nil, err
+	}
+	c.snap, c.sig, c.loaded = snap, signature(path, info), c.now()
 	return snap, nil
 }
 
-// signature is the size and modification time of the store file; "" when
-// it cannot be read.
-func signature(path string) string {
-	st, err := os.Stat(path)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d", st.ModTime().UnixNano(), st.Size())
+// signature is the path, size and modification time of the store file. The
+// default path can change between loads.
+func signature(path string, st os.FileInfo) string {
+	return fmt.Sprintf("%s|%d:%d", path, st.ModTime().UnixNano(), st.Size())
 }
