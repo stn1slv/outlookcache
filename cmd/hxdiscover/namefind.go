@@ -67,6 +67,7 @@ func findName(p, low []byte, key uint64, n needle, counts map[string]int) {
 	if n.enc == encUTF16 {
 		step = 2
 	}
+	var frames []hxstore.Framing // only for payloads with a match
 	for off := 0; off < len(low); {
 		k := bytes.Index(low[off:], n.low)
 		if k < 0 {
@@ -83,10 +84,11 @@ func findName(p, low []byte, key uint64, n needle, counts map[string]int) {
 			continue
 		}
 		frame := "unframed"
-		if f := bytes.LastIndex(p[:at], objMagic); f >= 0 && f+18 <= len(p) {
-			if size := int(binary.LittleEndian.Uint32(p[f+14:])); size >= 18 && end-f <= size {
-				frame = fmt.Sprintf("id=%x type=0x%04x +%d", binary.LittleEndian.Uint64(p[f+4:]), binary.LittleEndian.Uint16(p[f+12:]), at-f)
-			}
+		if frames == nil {
+			frames = framings(p)
+		}
+		if f, ok := framingAt(frames, at, end); ok {
+			frame = fmt.Sprintf("id=%x type=0x%04x +%d", f.ID, f.Type, at-f.Offset)
 		}
 		prefix := "-"
 		switch {

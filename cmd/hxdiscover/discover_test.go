@@ -21,27 +21,6 @@ import (
 func u64(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
 func u32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 
-func TestTreeNamePrintsOnlyWholeSafeNames(t *testing.T) {
-	t.Parallel()
-	r := testRedactor()
-	assert.Equal(t, `"oc-probe-folder"`, treeName(r, "oc-probe-folder"))
-	assert.Equal(t, `"Inbox"`, treeName(r, "Inbox"))
-	for _, real := range []string{"oc-probe-folder secret plans", "oc-probe Bob", "Budget", "Отчёты"} {
-		got := treeName(r, real)
-		assert.NotContains(t, got, real)
-		assert.NotContains(t, got, "secret")
-		assert.NotContains(t, got, "Bob")
-	}
-}
-
-func TestProbeTextPrintsOnlyLowerCaseProbes(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, `"oc-probe-6 fields"`, probeText("oc-probe-6 fields"))
-	for _, real := range []string{"oc-probe-1 Alice Smith", "RE: oc-probe-1 plain", "Budget"} {
-		assert.Equal(t, shape(real), probeText(real))
-	}
-}
-
 func TestNameFindPrintsNoText(t *testing.T) {
 	t.Parallel()
 	frame := bytes.Join([][]byte{
@@ -169,10 +148,9 @@ func TestFileNeedsNoProfile(t *testing.T) { //nolint:paralleltest // t.Setenv
 
 func TestProbeSubject(t *testing.T) {
 	t.Parallel()
-	assert.True(t, probeSubject(append([]byte{5, 0, 0, 0}, encodeU16("RE: oc-probe-6 fields")...)))
-	assert.True(t, probeSubject(encodeU16("oc-probe-1 plain")))
-	assert.False(t, probeSubject(encodeU16("Quarterly report from oc-probe team")))
-	assert.False(t, probeSubject([]byte("oc-probe-1 plain"))) // UTF-8 body text is not a subject
+	assert.True(t, isProbeSubject("RE: oc-probe-6 fields"))
+	assert.True(t, isProbeSubject("oc-probe-1 plain"))
+	assert.False(t, isProbeSubject("Quarterly report from oc-probe team"))
 }
 
 func TestProbeTicksNeedsOptIn(t *testing.T) {

@@ -62,7 +62,7 @@ func recipientCheck(data []byte, w io.Writer) error {
 			}
 			line += fmt.Sprintf(" %s=%d", names[typ], len(rs))
 		}
-		if probeSubject(it.obj) {
+		if probeItem(it) {
 			_, _ = fmt.Fprintf(w, "probe item %x%s\n", id, line)
 		}
 	}

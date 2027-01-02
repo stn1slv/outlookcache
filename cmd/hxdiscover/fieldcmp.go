@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -16,25 +15,19 @@ import (
 // equal to the block key, so the object is the main one of its block) and
 // prints one line per ID with the u16 values at the offsets that differ
 // between IDs. Text spans, and any single u16 that decodes as a letter or
-// digit in any script (short names, CJK), are printed as "txt".
+// digit in any script (short names, CJK), are printed as "txt", and the
+// parts of a time as "tick".
 func fieldCompare(data []byte, typ uint16, w io.Writer) error {
-	objs := map[uint64][]byte{}
+	objs, masks := map[uint64][]byte{}, map[uint64][]hidden{}
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		p := b.Payload
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return nil
+		forEachFraming(b.Payload, func(o int, id uint64, ftyp uint16, obj []byte) {
+			if ftyp != typ || id != b.Key || len(obj) < 34 || binary.LittleEndian.Uint16(obj[28:]) != 0x4d {
+				return
 			}
-			o := off + k
-			off = o + 4
-			id := binary.LittleEndian.Uint64(p[o+4:])
-			n := int(binary.LittleEndian.Uint32(p[o+14:]))
-			if binary.LittleEndian.Uint16(p[o+12:]) != typ || id != b.Key || n < 34 || o+n > len(p) || binary.LittleEndian.Uint16(p[o+28:]) != 0x4d {
-				continue
-			}
-			objs[id] = p[o : o+n]
-		}
+			objs[id] = obj
+			masks[id] = payloadMask(b.Payload)[o : o+len(obj)]
+		})
+		return nil
 	})
 	if err != nil {
 		return err
@@ -48,10 +41,6 @@ func fieldCompare(data []byte, typ uint16, w io.Writer) error {
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	masks := map[uint64][]bool{}
-	for _, id := range ids {
-		masks[id] = textMask(objs[id])
-	}
 	var offs []int
 	for i := 18; i+2 <= minLen; i += 2 {
 		first := binary.LittleEndian.Uint16(objs[ids[0]][i:])
@@ -67,7 +56,11 @@ func fieldCompare(data []byte, typ uint16, w io.Writer) error {
 		o, m := objs[id], masks[id]
 		var sb strings.Builder
 		for _, i := range offs {
-			if m[i] || m[i+1] || textUnit(binary.LittleEndian.Uint16(o[i:])) {
+			if m[i] == hiddenTick || m[i+1] == hiddenTick {
+				sb.WriteString(" tick")
+				continue
+			}
+			if m[i] != 0 || m[i+1] != 0 || textUnit(binary.LittleEndian.Uint16(o[i:])) {
 				sb.WriteString(" txt")
 				continue
 			}

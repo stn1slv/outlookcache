@@ -26,7 +26,7 @@ const unreadSuffix = " unread"
 // passed so the caller can count them.
 func scanItems(data []byte, fn func(c c7copy, folderOK bool)) error {
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
-		forEachFraming(b.Payload, func(_ int, id uint64, typ uint16, obj []byte) {
+		forEachFraming(b.Payload, func(o int, id uint64, typ uint16, obj []byte) {
 			if typ != 0xc7 || len(obj) < itemMinLen || isID(binary.LittleEndian.Uint64(obj[msgAccountAt:])) {
 				return
 			}
@@ -34,7 +34,7 @@ func scanItems(data []byte, fn func(c c7copy, folderOK bool)) error {
 			copy(sb[:6], obj[msgStampAt-itemShift:])
 			c := c7copy{
 				id: id, stamp: binary.LittleEndian.Uint64(sb[:]), status: obj[msgStatusAt-itemShift], flag: obj[msgFlagAt-itemShift],
-				folder: binary.LittleEndian.Uint64(obj[msgFolderAt-itemShift:]), block: b.Offset, key: b.Key, obj: obj,
+				folder: binary.LittleEndian.Uint64(obj[msgFolderAt-itemShift:]), block: b.Offset, key: b.Key, obj: obj, payload: b.Payload, at: o,
 			}
 			if v := binary.LittleEndian.Uint64(obj[itemConvAt:]); isID(v) {
 				c.conv = v

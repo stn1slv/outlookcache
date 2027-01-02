@@ -29,6 +29,7 @@ func values(data []byte, marker, list string, w io.Writer) error {
 		if len(needle) > 0 && !bytes.Contains(asciiLower(p), needle) { // marker already checked by the caller
 			return nil
 		}
+		frames := framings(p)
 		for _, v := range want {
 			var pat [4]byte
 			binary.LittleEndian.PutUint32(pat[:], v)
@@ -39,10 +40,9 @@ func values(data []byte, marker, list string, w io.Writer) error {
 				}
 				at := off + k
 				off = at + 1
-				obj := bytes.LastIndex(p[:at], objMagic)
 				desc := "no object"
-				if obj >= 0 && obj+14 <= len(p) {
-					desc = fmt.Sprintf("type=0x%04x +%d", binary.LittleEndian.Uint16(p[obj+12:]), at-obj)
+				if f, ok := framingAt(frames, at, at+4); ok {
+					desc = fmt.Sprintf("type=0x%04x +%d", f.Type, at-f.Offset)
 				}
 				counts[fmt.Sprintf("%d in %s", v, desc)]++
 			}

@@ -14,11 +14,12 @@ import (
 
 // Everything printed by hxdiscover goes into a terminal transcript, and the
 // store holds real mail. Text is therefore printed only as a redacted shape,
-// unless it is synthetic probe text (see showMarker) or a schema word. Hex
-// output masks every span that decodes as text (see maskHex).
+// unless it is a probe label (see showMarker) or a schema word. Hex output
+// masks every span that decodes as text or as a time (see payloadMask).
 //
-// Known limit: scripts above U+2000 (CJK, Hangul) are not detected as text,
-// because 8-byte object IDs often decode to CJK code points.
+// Known limits: scripts above U+2000 (CJK, Hangul) are not detected as text,
+// because 8-byte object IDs often decode to CJK code points. Single
+// characters and times that are not .NET ticks are not detected either.
 
 // markerPrefix is the start of every synthetic probe text. Markers that do
 // not start with it are refused, so an ordinary word cannot turn the tool
@@ -64,7 +65,7 @@ func checkMarker(m string) (string, error) {
 func (r redactor) show(s string) string {
 	if r.marker != "" {
 		if i := bytes.Index(asciiLower([]byte(s)), []byte(r.marker)); i >= 0 {
-			return r.showMarker(s, i)
+			return showMarker(s, i, r.marker)
 		}
 	}
 	if safeItemClass(s) || schemaWords[s] {
@@ -100,33 +101,52 @@ func safeItemClass(s string) bool {
 	return true
 }
 
-// syntheticRune reports the characters used in the probe texts. Real
-// fields glued to a probe (names, addresses, HTML) contain an upper-case
-// letter, '@' or '<' early, which ends the printed part.
-func syntheticRune(c rune) bool {
-	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune(" -.:,_", c)
+// probeText returns a text that holds a probe marker as showMarker does,
+// else only its shape.
+func probeText(s string) string {
+	if i := bytes.Index(asciiLower([]byte(s)), []byte(markerPrefix)); i >= 0 {
+		return showMarker(s, i, markerPrefix)
+	}
+	return shape(s)
 }
 
-// showMarker prints the synthetic text that starts at the marker, up to the
-// first character outside syntheticRune and at most 80 characters. Text
-// before the marker and after that point is only shaped.
-func (r redactor) showMarker(s string, i int) string {
-	tail := s[i:]
-	if j := strings.IndexFunc(tail, func(c rune) bool { return !syntheticRune(c) }); j >= 0 {
-		tail = tail[:j]
+// showMarker prints the marker that starts at s[i], with the probe number
+// when one follows ("oc-probe-12"), and only the shape of the text around
+// it. A real name can be glued to a probe text and can be in lower case, so
+// no other text is safe to print. The caller typed the marker itself.
+func showMarker(s string, i int, marker string) string {
+	end := i + len(marker)
+	label := marker
+	if marker == markerPrefix {
+		n := probeNumber(s[end:])
+		label += s[end : end+n]
+		end += n
 	}
-	rest := s[i+len(tail):]
-	if len(tail) > 80 { // syntheticRune allows ASCII only
-		tail = tail[:80] + "..."
-	}
-	out := fmt.Sprintf("%q", tail)
+	out := fmt.Sprintf("%q", label)
 	if i > 0 {
 		out = shape(s[:i]) + "+" + out
 	}
-	if rest != "" {
-		out += "+" + shape(rest)
+	if end < len(s) {
+		out += "+" + shape(s[end:])
 	}
 	return out
+}
+
+// probeNumber returns the length of the probe number at the start of s: "-"
+// and one to three digits. A longer number, such as a phone number, is not
+// a probe number.
+func probeNumber(s string) int {
+	if s == "" || s[0] != '-' {
+		return 0
+	}
+	n := 1
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	if n < 2 || n > 4 {
+		return 0
+	}
+	return n
 }
 
 func shape(s string) string {
@@ -165,11 +185,14 @@ func isDigits(s string) bool {
 	return true
 }
 
-// Bounds of the .NET tick values that are treated as dates. The upper bound
-// is one year after r.now.
+// Bounds of the .NET tick values that are treated as times. They are wide,
+// because a birthday or a far meeting is private too; about 1 of 400 random
+// u64 values falls between them. The upper bound keeps the top byte at 08,
+// because the bytes 00 09 are common in items (see docs/STORAGE.md).
 const (
 	ticksUnixEpoch = 621355968000000000
-	ticksMin       = 635556672000000000 // 2015-01-01
+	ticksMin       = 599266080000000000 // 1900-01-01
+	ticksMax       = 0x0900000000000000 // in January 2056
 	ticksPerSecond = 10_000_000
 )
 
@@ -179,29 +202,47 @@ func ticksToTime(t uint64) time.Time {
 	return time.Unix(d/ticksPerSecond, (d%ticksPerSecond)*100).UTC()
 }
 
-// tickNote describes a plausible .NET tick at b[0:8]. Exact times are
-// printed only with showTicks and only for the last three days, because a
-// window around a probe can include real mail.
-func (r redactor) tickNote(b []byte) (string, bool) {
+// tickAt reads a plausible .NET tick at b[0:8].
+func tickAt(b []byte) (time.Time, bool) {
 	if len(b) < 8 {
-		return "", false
+		return time.Time{}, false
 	}
 	v := binary.LittleEndian.Uint64(b)
-	ticksMax := uint64(ticksUnixEpoch + r.now.AddDate(1, 0, 0).Unix()*ticksPerSecond)
-	if v < ticksMin || v > ticksMax {
+	if v < ticksMin || v >= ticksMax {
+		return time.Time{}, false
+	}
+	return ticksToTime(v), true
+}
+
+// tickNote describes a plausible .NET tick at b[0:8]. Exact times are
+// printed only with showTicks and only for the last three days, because a
+// window around a probe can include real mail. The bytes of the tick are
+// masked in every case (see payloadMask).
+func (r redactor) tickNote(b []byte) (string, bool) {
+	t, ok := tickAt(b)
+	switch {
+	case !ok:
 		return "", false
-	}
-	t := ticksToTime(v)
-	if r.now.Sub(t) >= 72*time.Hour {
+	case r.now.Sub(t) >= 72*time.Hour:
 		return "tick(old)", true
-	}
-	if t.After(r.now) { // for example the time of a real meeting
+	case t.After(r.now): // for example the time of a real meeting
 		return "tick(future)", true
-	}
-	if r.showTicks {
+	case r.showTicks:
 		return "tick=" + t.Format(time.RFC3339), true
 	}
 	return "tick(recent)", true
+}
+
+// tickNotes describes every tick that starts in p[from:to], with its
+// offset from start. It reads past to, so that a window edge cuts no tick.
+func (r redactor) tickNotes(p []byte, start, from, to int) string {
+	var sb strings.Builder
+	for i := from; i < to; i++ {
+		if n, ok := r.tickNote(p[i:]); ok {
+			_, _ = fmt.Fprintf(&sb, " +%d:%s", i-start, n)
+		}
+	}
+	return sb.String()
 }
 
 // Token kinds.
@@ -306,8 +347,9 @@ func u8Run(b []byte) int {
 }
 
 // textMask marks every byte that belongs to a span that decodes as text:
-// UTF-16LE (both alignments) with at least 2 characters and 2 letters, or
-// UTF-8 with at least 3 bytes and 2 letters. It errs toward hiding binary.
+// UTF-16LE (both alignments) with at least 2 characters, or UTF-8 with at
+// least 3 bytes, 2 of them letters or digits (a date or a phone number has
+// no letters). It errs toward hiding binary.
 func textMask(b []byte) []bool {
 	mask := make([]bool, len(b))
 	for align := 0; align < 2; align++ {
@@ -326,7 +368,7 @@ func textMask(b []byte) []bool {
 					start = i
 				}
 				count++
-				if letterRune(r) {
+				if letterRune(r) || unicode.IsDigit(r) {
 					letters++
 				}
 				continue
@@ -343,7 +385,7 @@ func textMask(b []byte) []bool {
 			if r == utf8.RuneError || !textRune(r) {
 				break
 			}
-			if letterRune(r) {
+			if letterRune(r) || unicode.IsDigit(r) {
 				letters++
 			}
 			j += size
@@ -361,24 +403,53 @@ func textMask(b []byte) []bool {
 	return mask
 }
 
-// maskHex prints b as hex with every text span replaced by [txt:N].
-func maskHex(b []byte) string {
-	return renderHex(b, textMask(b))
+// hidden tells why a byte must not be printed.
+type hidden byte
+
+const (
+	hiddenText hidden = iota + 1
+	hiddenTick
+)
+
+// payloadMask marks the bytes of a payload that must not be printed: text
+// (see textMask) and .NET ticks. It needs the whole payload of the block. In
+// a part of it, text and ticks that the edge cuts are too short to be found.
+func payloadMask(p []byte) []hidden {
+	mask := make([]hidden, len(p))
+	for i := range p {
+		if _, ok := tickAt(p[i:]); ok {
+			for k := i; k < i+8; k++ {
+				mask[k] = hiddenTick
+			}
+		}
+	}
+	for i, text := range textMask(p) {
+		if text {
+			mask[i] = hiddenText
+		}
+	}
+	return mask
 }
 
-func renderHex(b []byte, mask []bool) string {
+// renderHex prints b as hex. mask is the part of the payload mask for b;
+// every masked span is replaced by [txt:N] or [tick:N].
+func renderHex(b []byte, mask []hidden) string {
 	var sb strings.Builder
 	for i := 0; i < len(b); {
-		if !mask[i] {
+		if mask[i] == 0 {
 			_, _ = fmt.Fprintf(&sb, "%02x", b[i])
 			i++
 			continue
 		}
 		j := i
-		for j < len(b) && mask[j] {
+		for j < len(b) && mask[j] == mask[i] {
 			j++
 		}
-		_, _ = fmt.Fprintf(&sb, "[txt:%d]", j-i)
+		kind := "txt"
+		if mask[i] == hiddenTick {
+			kind = "tick"
+		}
+		_, _ = fmt.Fprintf(&sb, "[%s:%d]", kind, j-i)
 		i = j
 	}
 	return sb.String()

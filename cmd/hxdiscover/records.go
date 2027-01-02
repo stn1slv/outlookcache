@@ -25,6 +25,9 @@ func parseProbes(s string) ([]probe, error) {
 		if err != nil {
 			return nil, err
 		}
+		if rel < -maxSpan || rel > maxSpan {
+			return nil, fmt.Errorf("probe offset %d is too large", rel)
+		}
 		n, err := strconv.Atoi(b)
 		if err != nil || n <= 0 || n > 32 {
 			return nil, fmt.Errorf("bad probe length %q", b)
@@ -36,13 +39,14 @@ func parseProbes(s string) ([]probe, error) {
 
 // records counts the distinct values of binary probes at fixed offsets from
 // each NUL-preceded UTF-16LE marker hit (ASCII case-insensitive). Probes
-// can point anywhere, so their bytes go through safeHex, which masks text.
+// can point anywhere, so text and times in them are masked (see payloadMask).
 func records(data []byte, marker string, probes []probe, w io.Writer) error {
 	needle := encodeU16(marker)
 	counts := map[string]int{}
 	_, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
 		p := b.Payload
 		low := asciiLower(p)
+		var mask []hidden // only for blocks with a hit
 		for off := 0; ; {
 			k := bytes.Index(low[off:], needle)
 			if k < 0 {
@@ -53,14 +57,18 @@ func records(data []byte, marker string, probes []probe, w io.Writer) error {
 			if hit < 2 || p[hit-1] != 0 || p[hit-2] != 0 {
 				continue
 			}
-			key := []string{fmt.Sprintf("@%d key=%d len=%d hdr=%s", b.Offset, b.Key, len(p), safeHex(p[:min(16, len(p))]))}
+			if mask == nil {
+				mask = payloadMask(p)
+			}
+			n := min(16, len(p))
+			key := []string{fmt.Sprintf("@%d key=%d len=%d hdr=%s", b.Offset, b.Key, len(p), renderHex(p[:n], mask[:n]))}
 			for _, pr := range probes {
 				lo, hi := hit+pr.rel, hit+pr.rel+pr.n
 				if lo < 0 || hi > len(p) {
 					key = append(key, "-")
 					continue
 				}
-				key = append(key, safeHex(p[lo:hi]))
+				key = append(key, renderHex(p[lo:hi], mask[lo:hi]))
 			}
 			counts[strings.Join(key, " ")]++
 		}

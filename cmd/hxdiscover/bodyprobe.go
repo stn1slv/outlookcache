@@ -75,10 +75,11 @@ func bodyProbe(data []byte, w io.Writer) error {
 				parts = append(parts, fmt.Sprintf("@%d u8(%d)", t.off, len(t.text)))
 			}
 		}
+		mask := payloadMask(b.Payload)
 		var fields []string
 		for _, off := range []int{1563, 1683, 1687, 1691, 1695, 1811, 1823, 1885, 1889} {
 			if off+4 <= head {
-				fields = append(fields, fmt.Sprintf("%d:%#x", off, binary.LittleEndian.Uint32(b.Payload[off:])))
+				fields = append(fields, fmt.Sprintf("%d:%s", off, renderHex(b.Payload[off:off+4], mask[off:off+4])))
 			}
 		}
 		_, _ = fmt.Fprintf(w, "%x %s direct=%t head=%d fields=%v\n  %s\n", b.Key, subj, ix.Direct(b.Offset), head, fields, strings.Join(parts, "\n  "))

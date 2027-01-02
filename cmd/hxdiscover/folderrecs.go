@@ -3,9 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
-	"regexp"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/stn1slv/outlookcache/internal/hxstore"
@@ -27,19 +26,23 @@ func folderRecords(data []byte) (recs map[uint64]folderRec, conflicts int, err e
 	if err != nil {
 		return nil, 0, err
 	}
+	ids := map[uint64]bool{} // the object IDs of this store, as in store.Load
 	all := map[uint64][]folderRec{}
 	if _, _, err := hxstore.Scan(data, "HxStore.hxd", func(b hxstore.Block) error {
 		for _, r := range store.ReadFolderRecords(b.Payload) {
-			if isID(r.ID) && isID(r.Parent) {
-				all[r.ID] = append(all[r.ID], folderRec{id: r.ID, parent: r.Parent, owner: r.Owner, name: r.Name, block: b.Offset})
-			}
+			all[r.ID] = append(all[r.ID], folderRec{id: r.ID, parent: r.Parent, owner: r.Owner, name: r.Name, block: b.Offset})
 		}
+		forEachFraming(b.Payload, func(_ int, id uint64, _ uint16, _ []byte) { ids[id] = true })
 		return nil
 	}); err != nil {
 		return nil, 0, err
 	}
 	recs = map[uint64]folderRec{}
 	for id, vs := range all {
+		vs = slices.DeleteFunc(vs, func(v folderRec) bool { return !ids[id] || !ids[v.parent] })
+		if len(vs) == 0 {
+			continue
+		}
 		var live []folderRec
 		for _, v := range vs {
 			if li.indexed(v.block, 0) {
@@ -61,9 +64,8 @@ func folderRecords(data []byte) (recs map[uint64]folderRec, conflicts int, err e
 	return recs, conflicts, nil
 }
 
-// folderTree prints the folder records as a tree. A name is printed only
-// when the redactor would print it in full (a known schema word or a whole
-// synthetic probe name); otherwise only its shape. With match set, rows
+// folderTree prints the folder records as a tree, with redacted names (see
+// redactor.show). With match set, rows
 // whose name equals it (case ignored) are marked; the text is not printed.
 func folderTree(data []byte, r redactor, match string, w io.Writer) error {
 	recs, conflicts, err := folderRecords(data)
@@ -92,7 +94,7 @@ func folderTree(data []byte, r redactor, match string, w io.Writer) error {
 			}
 			shown[k] = true
 			f := recs[k]
-			_, _ = fmt.Fprintf(w, "%*s%x owner=%x name=%s%s\n", 2*depth, "", k, f.owner, treeName(r, f.name), matchMark(f.name, match))
+			_, _ = fmt.Fprintf(w, "%*s%x owner=%x name=%s%s\n", 2*depth, "", k, f.owner, r.show(f.name), matchMark(f.name, match))
 			walk(k, depth+1)
 		}
 	}
@@ -103,30 +105,6 @@ func folderTree(data []byte, r redactor, match string, w io.Writer) error {
 	_, _ = fmt.Fprintf(w, "records=%d shown=%d not shown (parent cycle)=%d folders with conflicting indexed versions=%d\n",
 		len(recs), len(shown), len(recs)-len(shown), conflicts)
 	return nil
-}
-
-// probeFolderName is the strict form of a synthetic test folder name.
-var probeFolderName = regexp.MustCompile(`^oc-probe-[a-z0-9-]{1,40}$`)
-
-// probeText returns a subject quoted when it is a strict probe text
-// (oc-probe- followed by lower-case words), else only its shape.
-func probeText(s string) string {
-	if probeFolderName.MatchString(strings.ReplaceAll(s, " ", "-")) {
-		return fmt.Sprintf("%q", s)
-	}
-	return shape(s)
-}
-
-// treeName prints a folder name only when it is a strict probe name or a
-// schema word that the redactor prints unchanged; otherwise its shape.
-func treeName(r redactor, name string) string {
-	if probeFolderName.MatchString(name) {
-		return strconv.Quote(name)
-	}
-	if s := r.show(name); s == strconv.Quote(name) && !strings.Contains(strings.ToLower(name), markerPrefix) {
-		return s
-	}
-	return shape(name)
 }
 
 func matchMark(name, match string) string {

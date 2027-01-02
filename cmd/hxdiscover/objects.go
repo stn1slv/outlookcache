@@ -27,26 +27,17 @@ func objects(data []byte, w io.Writer) error {
 				keyMatch++
 			}
 		}
-		for off := 0; ; {
-			k := bytes.Index(p[off:], objMagic)
-			if k < 0 || off+k+18 > len(p) {
-				return nil
+		hits += bytes.Count(p, objMagic)
+		forEachFraming(p, func(_ int, _ uint64, typ uint16, obj []byte) {
+			fits++
+			types[typ]++
+			if typ == 0xc7 && len(obj) > 1800 {
+				status[fmt.Sprintf("0x%02x", obj[1772])]++
+				flag[fmt.Sprintf("0x%02x", obj[1742])]++
+				sizes[fmt.Sprintf("%d", len(obj)/1000*1000)]++
 			}
-			o := off + k
-			off = o + 4
-			hits++
-			typ := binary.LittleEndian.Uint16(p[o+12:])
-			n := int(binary.LittleEndian.Uint32(p[o+14:]))
-			if n > 0 && o+n <= len(p) {
-				fits++
-				types[typ]++
-				if typ == 0xc7 && n > 1800 {
-					status[fmt.Sprintf("0x%02x", p[o+1772])]++
-					flag[fmt.Sprintf("0x%02x", p[o+1742])]++
-					sizes[fmt.Sprintf("%d", n/1000*1000)]++
-				}
-			}
-		}
+		})
+		return nil
 	})
 	_, _ = fmt.Fprintf(w, "blocks=%d object_at_payload+16=%d (key==id %d) magic_hits=%d length_fits=%d\n", blocks, atStart, keyMatch, hits, fits)
 	m := map[string]int{}

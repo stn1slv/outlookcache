@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/stn1slv/outlookcache/internal/hxstore"
 )
 
-// window is the part of a payload around the first marker hit.
+// window is the part of a payload around the first marker hit. It keeps the
+// whole payload, because the mask needs it (see payloadMask).
 type window struct {
-	block int64
-	hit   int
-	data  []byte // payload[hit-span : hit+span], clipped
-	lo    int    // offset of data[0] relative to the hit (<= 0)
+	block    int64
+	payload  []byte
+	hit      int
+	from, to int // payload[from:to] is compared
 }
+
+func (x window) data() []byte { return x.payload[x.from:x.to] }
 
 const diffSpan = 4096
 
@@ -30,7 +34,7 @@ func windows(data []byte, marker string, key keyFilter) ([]window, error) {
 			return nil
 		}
 		lo, hi := max(0, k-diffSpan), min(len(b.Payload), k+diffSpan)
-		out = append(out, window{block: b.Offset, hit: k, data: b.Payload[lo:hi], lo: lo - k})
+		out = append(out, window{block: b.Offset, payload: b.Payload, hit: k, from: lo, to: hi})
 		return nil
 	})
 	return out, err
@@ -50,10 +54,10 @@ func diffSnapshots(a, b []byte, r redactor, key keyFilter, w io.Writer) error {
 	_, _ = fmt.Fprintf(w, "windows: a=%d b=%d\n", len(wa), len(wb))
 	seen := map[string]bool{}
 	for _, x := range wa {
-		seen[string(x.data)] = true
+		seen[string(x.data())] = true
 	}
 	for _, y := range wb {
-		if seen[string(y.data)] {
+		if seen[string(y.data())] {
 			continue
 		}
 		best, bestN := -1, 1<<30
@@ -67,26 +71,38 @@ func diffSnapshots(a, b []byte, r redactor, key keyFilter, w io.Writer) error {
 			continue
 		}
 		x := wa[best]
-		_, _ = fmt.Fprintf(w, "\n### block@%d vs a:block@%d, %d differing bytes, b.len=%d a.len=%d\n", y.block, x.block, bestN, len(y.data), len(x.data))
+		_, _ = fmt.Fprintf(w, "\n### block@%d vs a:block@%d, %d differing bytes, b.len=%d a.len=%d\n", y.block, x.block, bestN, y.to-y.from, x.to-x.from)
 		printRanges(w, r, x, y)
 	}
 	return nil
 }
 
-func at(x window, rel int) (byte, bool) {
-	i := rel - x.lo
-	if i < 0 || i >= len(x.data) {
+// at returns the byte at rel, relative to the hit.
+func (x window) at(rel int) (byte, bool) {
+	i := x.hit + rel
+	if i < x.from || i >= x.to {
 		return 0, false
 	}
-	return x.data[i], true
+	return x.payload[i], true
+}
+
+// sameAt reports whether both windows hold the same byte at rel.
+func sameAt(x, y window, rel int) bool {
+	cx, okx := x.at(rel)
+	cy, oky := y.at(rel)
+	return okx == oky && cx == cy
+}
+
+// span returns the range, relative to the hit, that x or y covers.
+func span(x, y window) (lo, hi int) {
+	return min(x.from-x.hit, y.from-y.hit), max(x.to-x.hit, y.to-y.hit)
 }
 
 func countDiff(x, y window) int {
 	n := 0
-	for rel := y.lo; rel < y.lo+len(y.data); rel++ {
-		cx, okx := at(x, rel)
-		cy, _ := at(y, rel)
-		if !okx || cx != cy {
+	lo, hi := span(x, y)
+	for rel := lo; rel < hi; rel++ {
+		if !sameAt(x, y, rel) {
 			n++
 		}
 	}
@@ -94,46 +110,31 @@ func countDiff(x, y window) int {
 }
 
 func printRanges(w io.Writer, r redactor, x, y window) {
-	shown := 0
-	for rel := y.lo; rel < y.lo+len(y.data) && shown < 40; {
-		cx, okx := at(x, rel)
-		cy, _ := at(y, rel)
-		if okx && cx == cy {
+	mx, my := payloadMask(x.payload), payloadMask(y.payload)
+	lo, hi := span(x, y)
+	for rel, shown := lo, 0; rel < hi && shown < 40; {
+		if sameAt(x, y, rel) {
 			rel++
 			continue
 		}
 		start := rel
-		for rel < y.lo+len(y.data) {
-			cx, okx = at(x, rel)
-			cy, _ = at(y, rel)
-			if okx && cx == cy {
-				break
-			}
+		for rel < hi && !sameAt(x, y, rel) {
 			rel++
 		}
-		ctxLo := start - 8
-		var xa, ya []byte
-		for i := ctxLo; i < min(rel, start+24); i++ {
-			if c, ok := at(x, i); ok {
-				xa = append(xa, c)
-			}
-			if c, ok := at(y, i); ok {
-				ya = append(ya, c)
-			}
-		}
-		_, _ = fmt.Fprintf(w, "  %+6d len=%d\n    a: %s%s\n    b: %s%s\n", start, rel-start, safeHex(xa), note(r, xa), safeHex(ya), note(r, ya))
+		from, to := start-8, min(rel, start+24)
+		_, _ = fmt.Fprintf(w, "  %+6d len=%d\n    a: %s\n    b: %s\n", start, rel-start, x.hex(r, mx, from, to), y.hex(r, my, from, to))
 		shown++
 	}
 }
 
-// safeHex prints bytes as hex with every text span masked.
-func safeHex(b []byte) string { return maskHex(b) }
-
-func note(r redactor, b []byte) string {
-	for j := range b {
-		if n, ok := r.tickNote(b[j:]); ok {
-			return fmt.Sprintf("  (+%d %s)", j, n)
-		}
+// hex prints the bytes from:to, relative to the hit. Bytes outside the
+// window are printed as "--", so that both lines stay aligned.
+func (x window) hex(r redactor, mask []hidden, from, to int) string {
+	from, to = x.hit+from, x.hit+to
+	lo, hi := max(from, x.from), min(to, x.to)
+	if lo >= hi {
+		return strings.Repeat("--", to-from)
 	}
-	return ""
+	out := strings.Repeat("--", lo-from) + renderHex(x.payload[lo:hi], mask[lo:hi]) + strings.Repeat("--", to-hi)
+	return out + r.tickNotes(x.payload, from, lo, hi)
 }
