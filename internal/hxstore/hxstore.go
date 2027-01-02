@@ -119,7 +119,9 @@ func Scan(data []byte, file string, fn func(Block) error) (Stats, []Damage, erro
 		st.Valid++
 		st.ByType[blk.Type]++
 		st.Inflated += int64(len(blk.Payload))
-		pos = start + n // a valid block cannot contain another block header
+		// A valid block cannot contain another block header, and the magic of
+		// the next block comes after its 8 CRC bytes.
+		pos = min(start+n+8, len(data))
 		if err := fn(blk); err != nil {
 			if errors.Is(err, ErrStop) {
 				return st, damage, nil

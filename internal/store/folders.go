@@ -158,7 +158,7 @@ func folderRefs(p []byte, key uint64) []int {
 var filesS0 = encodeU16("/Files/S0/")
 
 // filesDirs returns the account folder numbers found in UTF-16 paths
-// ".../Files/S0/<n>/..." in a payload.
+// ".../Files/S0/<n>/..." in a payload. A number has at most 9 digits.
 func filesDirs(p []byte) []string {
 	var out []string
 	for off := 0; ; {
@@ -173,7 +173,7 @@ func filesDirs(p []byte) []string {
 			digits = append(digits, p[i])
 			i += 2
 		}
-		if len(digits) > 0 {
+		if len(digits) > 0 && i+1 < len(p) && p[i] == '/' && p[i+1] == 0 {
 			out = append(out, string(digits))
 		}
 	}

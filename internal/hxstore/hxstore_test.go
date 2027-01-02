@@ -96,6 +96,29 @@ func TestScanValidatesBlocks(t *testing.T) {
 	assert.Equal(t, []uint64{0x18806590, 0}, keys)
 }
 
+func TestScanIgnoresMagicInTheNextCRC(t *testing.T) {
+	t.Parallel()
+	blk := hxtest.Block(8, 1, []byte("first block"))
+	next := hxtest.Block(8, 2, []byte("second block"))
+	for name, tail := range map[string][]byte{
+		"at the end of the file": hxtest.BlockMagic,
+		"before a block":         append(bytes.Clone(hxtest.BlockMagic), next...),
+	} {
+		valid := 1 + bytes.Count(tail, next)
+		data := bytes.Join([][]byte{hxtest.File(), blk, tail}, nil)
+		st, damage, err := hxstore.Scan(data, "f", func(hxstore.Block) error { return nil })
+		require.NoError(t, err)
+		assert.Equal(t, valid, st.Valid, name)
+		assert.Equal(t, valid, st.Candidates, name)
+		assert.Empty(t, damage, name)
+	}
+	// Two blocks without a gap are both found.
+	st, damage, err := hxstore.Scan(append(append(hxtest.File(), blk...), next...), "f", func(hxstore.Block) error { return nil })
+	require.NoError(t, err)
+	assert.Equal(t, 2, st.Valid)
+	assert.Empty(t, damage)
+}
+
 func TestScanShortInput(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{0, 7, 0x40, 0x47} {
