@@ -240,6 +240,21 @@ func TestReadFolderRecordsWithoutName(t *testing.T) {
 	assert.Empty(t, ReadFolderRecords(noParent))
 }
 
+func TestFilesDirs(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string][]string{
+		"/Users/x/Files/S0/7/EFMData/1.dat":             {"7"},
+		"/Files/S0/123456789/a /Files/S0/2948/b":        {"123456789", "2948"},
+		"/Files/S0/1234567890/EFMData/1.dat":            nil, // too long for a folder number
+		"/Files/S0/42abc/1.dat":                         nil,
+		"/Files/S0/42":                                  nil,
+		"/Files/S0//1.dat":                              nil,
+		"/Files/S0/42abc/1.dat /Files/S0/7/EFMData/1.x": {"7"},
+	} {
+		assert.Equal(t, want, filesDirs(encodeU16(path)), path)
+	}
+}
+
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte{0x40, 0, 0x2e, 0})
 	f.Add(folderRecord(v118Tail, tRoot, tInbox, "Budget"))
